@@ -86,3 +86,10 @@ test('one checkoff covers both plugin ID and identical files, without mutating s
 	assert.equal(report.meta.notes.length,1);
 	assert.equal(health(query(),{...report,identical:[]}).notes[0].copies,undefined);
 });
+test('a disabled same-name release from another catalog stays off',async()=>{
+	const other=mod('Lib',[],'2.0.0',false);
+	other.data.backend='Hexium';
+	const result=await plan(query(client,other),async()=>{throw Error('must not fetch another copy');});
+	assert.deepEqual(result.changes,[]);
+	assert.match(result.skipped[0],/different catalog/);
+});

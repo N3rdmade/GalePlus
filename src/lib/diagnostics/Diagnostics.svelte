@@ -94,8 +94,8 @@
 	function schedule(){
 		clearTimeout(timer);
 		timer=setTimeout(()=>{
-			if(!supported||working)return;
-			if(busy){schedule();return;}
+			if(!supported)return;
+			if(busy||working){schedule();return;}
 			void rescan();
 		},700);
 	}
@@ -416,7 +416,7 @@
 
 {#if supported}
 	<Dialog bind:open title={pending?'Before you launch':'Diagnostics'} large canClose={!working}>
-		<div class="gp">
+		<div class="gp text-primary-900 dark:text-primary-100">
 			<div class="line summary">
 				<span>{games.active?.name} / <strong>{profiles.active?.name}</strong></span>
 				<span>Steam build {report?.build??'unknown'}</span>
@@ -488,7 +488,7 @@
 					{#each Object.entries(ignored) as [hash,title]}
 						<article class="info"><div class="line"><strong>{title}</strong>
 							<button onclick={()=>restore(hash)}>Restore</button></div>
-							<p class="evidence">{allProblems.find(n=>findingKey(n,report?.build)===hash)?.detail??'Saved for this profile.'}</p>
+							<p class="evidence">{[...allProblems,...rawLogs.flatMap(p=>p.notes)].find(n=>findingKey(n,report?.build)===hash)?.detail??'Saved for this profile.'}</p>
 						</article>
 					{:else}<p>No ignored findings.</p>{/each}
 				{:else if tab==='Conflicts'}

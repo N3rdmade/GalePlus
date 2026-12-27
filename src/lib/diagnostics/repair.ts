@@ -65,6 +65,9 @@ export async function planRepairs(q:ProfileQuery,ignored:Set<string>,resolve:Res
 			if(m?.data.type==='local'||q.mods.some(x=>x.data.type==='local' && key.endsWith('-'+x.data.name.toLowerCase()))){
 				blocked.set(key,key+' • a local mod may already provide this package');continue;
 			}
+			if(m && options.some(x=>x.request.backend!==m.data.backend)){
+				blocked.set(key,key+' • installed from a different catalog. Check the source before enabling or updating.');continue;
+			}
 			if(enough && m){
 				next.set(key,{action:'enable',uuid:m.data.uuid,ident:[m.data.author,m.data.name,v].join('-'),backend:m.data.backend,from:v,deps:m.data.dependencies??[]});
 				continue;

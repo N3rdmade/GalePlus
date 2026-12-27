@@ -287,9 +287,10 @@ pub fn diagnostic_previous(app: AppHandle,id:i64) -> crate::util::cmd::Result<Ve
 pub fn diagnostic_copies(app:AppHandle,id:i64,keep:String,files:Vec<String>)->crate::util::cmd::Result<()> {
     use eyre::Context;
     super::super::server::ensure_active_profile_unlocked(&app)?;
+    let queue=app.install_queue().lock();
     let manager=app.lock_manager();
     let p=manager.active_profile();
-    require(p.id==id && !p.missing && p.sync.is_none() && !app.install_queue().lock().has_any_for_profile(id),"Profile changed or install pending")?;
+    require(p.id==id && !p.missing && p.sync.is_none() && !queue.has_any_for_profile(id),"Profile changed or install pending")?;
     let base=p.path.join("BepInEx/plugins").canonicalize().context("Cannot read plugins folder")?;
     require(base.starts_with(p.path.canonicalize().context("Profile unavailable")?), "Unsafe plugins folder")?;
     require(files.contains(&keep) && files.len()>=2 && files.len()<=128, "Select a copy to keep")?;

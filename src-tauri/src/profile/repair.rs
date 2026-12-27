@@ -113,6 +113,7 @@ fn prepare(p:&Profile,store:&Thunderstore,changes:&[Change])->Result<(Vec<ModIns
             if let Some(c)=selected.get(&key) {
                 requested.insert(c.uuid);
                 if c.action=="enable" {
+                    ensure!(c.request.backend==backend,"Different catalog requested for {key}");
                     ensure!(semver::Version::parse(c.request.ident.version())?>=semver::Version::parse(dep.version())?, "Disabled dependency is too old");
                 } else {
                     ensure!(c.request.ident==*dep && c.request.backend==backend,"Competing requests for {key}");
@@ -143,10 +144,12 @@ fn prepare(p:&Profile,store:&Thunderstore,changes:&[Change])->Result<(Vec<ModIns
 pub async fn diagnostic_repair(app:AppHandle,id:i64,expected:Vec<State>,changes:Vec<Change>)->cmd::Result<()> {
     server::ensure_active_profile_unlocked(&app)?;
     let (installs,enables)={
+        // Match the queue -> manager -> catalog lock order used by normal installs.
+        let queue=app.install_queue().lock();
         let manager=app.lock_manager();
         let p=manager.active_profile();
         check(p,id,&expected)?;
-        if app.install_queue().lock().has_any_for_profile(id) { return Err(eyre!("Installations pending").into()); }
+        if queue.has_any_for_profile(id) { return Err(eyre!("Installations pending").into()); }
         prepare(p,&app.lock_thunderstore(),&changes)?
     };
     let options=InstallOptions::default().cancel_individually().before_install(Box::new(move |item,p|{
@@ -181,12 +184,13 @@ pub async fn diagnostic_repair(app:AppHandle,id:i64,expected:Vec<State>,changes:
 #[tauri::command]
 pub fn diagnostic_sort(app:AppHandle,id:i64,expected:Vec<State>,order:Vec<Uuid>)->cmd::Result<()> {
     server::ensure_active_profile_unlocked(&app)?;
+    let queue=app.install_queue().lock();
     let mut manager=app.lock_manager();
     let p=manager.active_profile_mut();
     check(p,id,&expected)?;
     let positions:HashMap<_,_>=order.iter().enumerate().map(|(i,v)|(*v,i)).collect();
     if order.len()!=p.mods.len() || positions.len()!=order.len() ||
-        p.mods.iter().any(|m|!positions.contains_key(&m.uuid())) || app.install_queue().lock().has_any_for_profile(id) {
+        p.mods.iter().any(|m|!positions.contains_key(&m.uuid())) || queue.has_any_for_profile(id) {
         return Err(eyre!("Profile changed before sorting").into());
     }
     let old=p.mods.clone();
