@@ -74,9 +74,16 @@ fn inspect(root: &Path, game: &Path, files: &[String]) -> Result<Value,String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let out = cmd.arg(game).arg(list.path()).arg(root).output().map_err(|e|e.to_string())?;
+    let list = list.into_temp_path();
+    let out = cmd.arg(game).arg(&*list).arg(root).output().map_err(|e|e.to_string())?;
     if !out.status.success() { return Err("The bundled inspector could not read this profile. Check Windows app permissions and rescan.".into()); }
     serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())
+}
+
+pub(crate) fn check_inspector() -> bool {
+    let Ok(root) = tempfile::tempdir() else { return false };
+    inspect(root.path(), &root.path().join("missing.dll"), &[])
+        .is_ok_and(|v| v["pluginCount"] == 0 && v["notes"].is_array())
 }
 
 fn identical_files(root:&Path, files:&[String]) -> bool {

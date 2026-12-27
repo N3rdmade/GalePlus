@@ -97,6 +97,9 @@ fn is_flatpak() -> bool {
     reason = "tauri's generate_handler macro cannot be split"
 )]
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-inspector")) {
+        std::process::exit(if profile::launch::diagnostics::check_inspector() { 0 } else { 1 });
+    }
     logger::setup().unwrap_or_else(|err| {
         eprintln!("failed to set up logger: {err:#}");
     });

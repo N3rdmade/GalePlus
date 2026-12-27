@@ -50,11 +50,11 @@
 	{#if games.active?.slug === 'peak' || games.active?.slug === 'lethal-company'}
 		<button class="health text-accent-500 relative flex justify-center rounded-lg py-2 hover:bg-primary-500/15"
 			class:urgent={healthBadge.danger} class:review={!healthBadge.danger && (healthBadge.failed||healthBadge.count>0)}
-			title={healthBadge.busy?'Checking mods…':healthBadge.failed?'Scan incomplete':healthBadge.count+' issues • Diagnostics'}
+			title={healthBadge.busy?'Checking mods…':healthBadge.failed?'Scan incomplete':healthBadge.count+' issues • '+healthBadge.updates+' available updates'}
 			aria-label={'Diagnostics • '+healthBadge.count+' issues'} onclick={() => emit('gp-diagnostics')}>
 			<Icon icon="mdi:heart-pulse" width="24" />
-			{#if healthBadge.busy || healthBadge.failed || healthBadge.count}
-				<span class="issueCount">{healthBadge.busy?'…':healthBadge.failed?'!':healthBadge.count>99?'99+':healthBadge.count}</span>
+			{#if healthBadge.busy || healthBadge.failed || healthBadge.count || healthBadge.updates}
+				<span class="issueCount">{healthBadge.busy?'…':healthBadge.failed?'!':!healthBadge.count?'↑':healthBadge.count>99?'99+':healthBadge.count}</span>
 			{/if}
 		</button>
 	{/if}

@@ -61,7 +61,7 @@ test('false positive changes with evidence, game build or plugin version but not
 	assert.notEqual(findingKey(note,'1'),findingKey({...note,mod:mod('Client',[],'2.0.0')},'1'));
 });
 test('one missing inspector warning, distinguish same name and same bytes',()=>{
-	const duplicates=[['A/Test.dll','B/Test.dll']];
+	const duplicates=[['BepInEx/plugins/A/Test.dll','BepInEx/plugins/B/Test.dll']];
 	const report={duplicates,core:true,api:true,located:true,meta:{error:'failed'}};
 	const notes=health(query(),report).notes;
 	assert.equal(notes.length,2);
@@ -75,4 +75,14 @@ test('only prefer an unambiguous package folder for identical copies',()=>{
 	assert.equal(preferredCopy([original,bundled]),original);
 	assert.equal(preferredCopy([original,original.replace('x753','Other')]),undefined);
 	assert.equal(preferredCopy([original,bundled.replace('plugins','patchers')]),undefined);
+});
+test('one checkoff covers both plugin ID and identical files, without mutating scan results',()=>{
+	const files=['BepInEx/plugins/Pack/MoreSuits.dll','BepInEx/plugins/x753-More_Suits/MoreSuits.dll'];
+	const report={api:true,located:true,core:true,count:2,duplicates:[files],identical:[files],meta:{apiChecked:true,notes:[{title:'Duplicate plugin ID MoreSuits',level:'error',detail:files.join(' and ')}]}};
+	const {notes}=health(query(client,mod('Lib',[],'2.0.0')),report);
+	assert.equal(notes.length,1);
+	assert.equal(notes[0].level,'error');
+	assert.deepEqual(notes[0].copies,files);
+	assert.equal(report.meta.notes.length,1);
+	assert.equal(health(query(),{...report,identical:[]}).notes[0].copies,undefined);
 });

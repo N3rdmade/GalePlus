@@ -40,6 +40,12 @@ jobs:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
       - run: Copy-Item diagnostics/Mono.Cecil.LICENSE.txt .
       - run: Copy-Item src-tauri/target/release/gale.exe GalePlus.exe
+      - name: Verify standalone scanner
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/standalone"
+          Copy-Item ./GalePlus.exe "$dir/"
+          $process = Start-Process -FilePath "$dir/GalePlus.exe" -WorkingDirectory "$dir" -ArgumentList '--check-inspector' -PassThru
+          if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'Standalone DLL scanner failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: GalePlus-Windows-x64

@@ -37,6 +37,8 @@
 		const next={...ignored};delete next[key];setIgnored(next);
 	}
 	let results=$state<string[]>([]);
+	let undo=$state<number|null>(null);
+	let repairPhase=$state('');
 	let autoSort=$state(false);
 	let lastOrderError=$state('');
 	const autoKey=$derived('gp-sort-'+slug+'-'+id);
@@ -80,7 +82,7 @@
 	const count=$derived(alerts.length+live.length);
 	const danger=$derived([...alerts,...live].some(n=>n.level==='error'));
 	$effect(()=>{
-		healthBadge.count=count;healthBadge.danger=danger;healthBadge.busy=busy||working;healthBadge.failed=!!failure;
+		healthBadge.updates=updates.filter(u=>u.mod?.enabled&&!u.ignore).length;healthBadge.count=count;healthBadge.danger=danger;healthBadge.busy=busy||working;healthBadge.failed=!!failure;
 	});
 	const key=$derived('gp-good-'+slug+'-'+id);
 	let good=$state<{build:string|null;mods:string[];snapshot:number}|null>(null);
@@ -92,7 +94,8 @@
 	function schedule(){
 		clearTimeout(timer);
 		timer=setTimeout(()=>{
-			if(working||busy||!supported)return;
+			if(!supported||working)return;
+			if(busy){schedule();return;}
 			void rescan();
 		},700);
 	}
@@ -100,7 +103,7 @@
 		const current=id, game=slug;
 		untrack(()=>{
 			serial++; busy=false; comparison=null; archived=[]; pending=null; launched=0; logs=[]; query=null; report=null; files=[];
-			failure=''; notice=''; friend=null;syncConfig=false; code=''; chosen=[]; search=''; good=null;ignored={};results=[];autoSort=false;lastOrderError='';
+			failure=''; notice=''; friend=null;syncConfig=false; code=''; chosen=[]; search=''; good=null;ignored={};results=[];undo=null;autoSort=false;lastOrderError='';
 			try {
 				ignored=JSON.parse(localStorage.getItem(ignoreKey)??'{}')??{};
 				autoSort=localStorage.getItem(autoKey)==='true';
@@ -265,10 +268,25 @@
 		await removeCopies(files,keep);
 		notice='Kept '+keep+'. Restore the snapshot to undo.';
 	}
-	async function repair(){
+	async function fix(play=false){
+		if(working||busy)return;
+		working=true;notice='';repairPhase='Checking requirements…';
+		let complete=false;
+		try{
+			if(await api.profile.install.hasPendingInstallations())throw Error('Finish pending installs first.');
+			complete=await repair();
+		}catch(e){
+			notice=reason(e);
+			await rescan();
+		}finally{
+			working=false;repairPhase='';
+		}
+		if(play && complete && pending && !alerts.length && !failure && !lastOrderError)await launch();
+	}
+	async function repair():Promise<boolean>{
 		const original=id;
 		results=[];
-		if(!writable || original===null || !await rescan() || !query || !report || original!==id)return;
+		if(!writable || original===null || !await rescan() || !query || !report || original!==id)return false;
 		const q=query;
 		const skip=new Set(allProblems.filter(n=>isIgnored(n)&&n.dependency).map(n=>n.dependency!));
 		const plan=await planRepairs(q,skip,wanted=>invoke<Target[]>('diagnostic_catalog',{id:original,wanted}));
@@ -283,14 +301,17 @@
 		try{
 			const needsSort=(()=>{try{return customOrder(q).some((u,i)=>u!==q.mods[i].data.uuid);}catch{return false;}})();
 			if(plan.changes.length||extras.length||needsSort){
-				checkpoint=await copy('Snapshot');
+				repairPhase='Saving snapshot…';
+				checkpoint=await copy('Snapshot');undo=checkpoint;
 				if(original!==id)throw Error('Profile changed.');
 			}
 			if(plan.changes.length){
+				repairPhase='Repairing dependencies…';
 				await invoke('diagnostic_repair',{id:original,expected:states(q),changes:plan.changes});
 				results=[...plan.changes.map(c=>({install:'Installed ',update:'Updated ',enable:'Enabled '})[c.action]+c.ident),...results];
 				if(!await rescan())throw Error('Could not verify the repaired profile.');
 			}
+			repairPhase='Checking extra copies…';
 			for(const {files,keep} of extras){
 				if(original!==id)throw Error('Profile changed.');
 				if(!report.identical?.some(g=>g.length===files.length&&g.every(f=>files.includes(f))))continue;
@@ -300,12 +321,15 @@
 				}catch(e){results.push(reason(e));}
 			}
 			if(original!==id)throw Error('Profile changed.');
+			lastOrderError='';
+			repairPhase='Sorting and verifying…';
 			try{
 				if(query && await sortProfile(query,true))results.push('Saved dependency-first order.');
-			}catch(e){results.push(reason(e));}
+			}catch(e){lastOrderError=reason(e);results.push(lastOrderError);}
 			if(!await rescan())throw Error('Could not verify the result.');
 			notice=(checkpoint?'Snapshot saved. ':'')+(alerts.length?alerts.length+' issues still need review.':'No active preflight warnings remain.');
 			tab='Overview';
+			return plan.skipped.length===0 || plan.skipped.every(s=>s.endsWith('marked as a false positive'));
 		}catch(e){
 			throw Error(reason(e)+(checkpoint?' Open Snapshots to restore the copy saved before this attempt.':''));
 		}
@@ -396,7 +420,7 @@
 			<div class="line summary">
 				<span>{games.active?.name} / <strong>{profiles.active?.name}</strong></span>
 				<span>Steam build {report?.build??'unknown'}</span>
-				{#if writable}<button disabled={working||busy||!query} class="primary" onclick={()=>act(repair)}>{working?'Working…':'Fix & sort'}</button>{/if}
+				{#if writable}<button disabled={working||busy||!query} class="primary" onclick={()=>fix()}>{repairPhase||'Fix & sort'}</button>{/if}
 				<button disabled={working||busy} onclick={()=>rescan()}>{busy?'Scanning…':'Rescan'}</button>
 			</div>
 			<nav aria-label="Diagnostic tools">
@@ -405,11 +429,15 @@
 				{/each}
 			</nav>
 			{#if failure}<article class="error" role="alert">{failure}</article>{/if}
-			{#if notice}<article class="info" role="status">{notice}</article>{/if}
+			{#if notice}<article class="info" role="status">{notice}
+				{#if undo && snapshots.some(p=>p.id===undo)}
+					<button disabled={busy||working} onclick={()=>act(async()=>{await copy('Restored',undo);notice='Opened the pre-repair profile in a new copy.';})}>Undo in a copy</button>
+				{/if}
+			</article>{/if}
 			{#if lastOrderError}<article class="warn">{lastOrderError}</article>{/if}
 			<div class="body">
 				{#if tab==='Overview'}
-					{#if writable}<p>Fix &amp; sort saves a snapshot, repairs agreed dependencies, disables identical extras with a clear package owner and sorts your list. Close the game first.</p>{/if}
+					{#if writable}<p>Close the game first. Fix &amp; sort backs up the profile, repairs dependencies, disables identical DLL copies when one package name matches, then sorts your list.</p>{/if}
 					{#if results.length}
 						<details open><summary>Repair report</summary>
 							{#each results as item}<div>{item}</div>{/each}
@@ -599,7 +627,10 @@
 			{#if !writable}<p>Switch to an unlocked local profile to make changes.</p>{/if}
 			{#if pending}
 				<footer><button disabled={working} onclick={()=>open=false}>Cancel</button>
-					<button class="primary" disabled={working||busy} onclick={launch}>{busy?'Checking…':alerts.length||failure?'Launch anyway':'Launch modded'}</button></footer>
+					{#if writable && alerts.length && query}
+						<button class="primary" disabled={working||busy} onclick={()=>fix(true)}>Fix &amp; play</button>
+					{/if}
+					<button class:primary={!writable||!alerts.length} disabled={working||busy} onclick={launch}>{busy?'Checking…':alerts.length||failure?'Launch anyway':'Launch modded'}</button></footer>
 			{/if}
 		</div>
 	</Dialog>
@@ -612,15 +643,16 @@
 	.gp details{margin:.4rem 0}
 	.gp details button{display:block;margin:.25rem 0;text-align:left}
 	.gp details div{padding:.2rem .4rem}
-	.gp{font-size:.875rem;line-height:1.45;overflow-wrap:anywhere}
+	.gp{display:flex;flex-direction:column;max-height:calc(85vh - 5.5rem);overflow:auto;font-size:.875rem;line-height:1.45;overflow-wrap:anywhere}
 	.gp button:hover{background:color-mix(in srgb,currentColor 15%,transparent)}
 	.gp button:disabled{opacity:.45;cursor:default}
 	.line,nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin:.45rem 0}
 	.summary span:first-child,.line strong{flex:1;min-width:10rem}
+	nav,footer,.summary{flex-shrink:0}
 	nav{gap:3px;padding:.45rem 0;border-block:1px solid #8884}
 	nav button{background:transparent;padding:.45rem}
 	.gp .current,.gp .primary{background:#146c66;color:white}
-	.body{height:clamp(13rem,46vh,36rem);overflow:auto;padding-right:.45rem;scrollbar-gutter:stable}
+	.body{min-height:6rem;height:clamp(13rem,46vh,36rem);overflow:auto;padding-right:.45rem;scrollbar-gutter:stable}
 	.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;margin:.45rem 0}
 	.metrics strong{display:block;font-size:1.35rem}
 	article{padding:.6rem .8rem;margin:.5rem 0;border-radius:6px;border-left:4px solid #7294bc;background:#7294bc12}

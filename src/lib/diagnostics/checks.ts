@@ -82,15 +82,19 @@ export function health(query: ProfileQuery, report: Report) {
 	if (active.length && report.count===0 && active.some(m=>!m.data.name.toLowerCase().includes('bepinexpack')))
 		notes.push({level:'warn',title:'No active plugin files',detail:'No DLLs found in plugins or patchers. Check the install location unless these are content-only mods.'});
 	if (report.meta.error) notes.push({level:'warn',title:'DLL inspection unavailable',detail:report.meta.error});
+	const metadata=new Set(report.meta.notes ?? []);
 	for(const group of report.duplicates) {
 		const files=[...group].sort();
 		const same=report.identical?.some(g=>g.length===files.length&&g.every(f=>files.includes(f)));
 		const dll=files[0].split(/[\\/]/).pop();
-		notes.push({level:'warn',title:(same?'Identical copies • ':'Same filename • ')+dll,
+		const ids=[...metadata].filter(n=>n.title.startsWith('Duplicate plugin ID ') && files.filter(f=>n.detail.includes(f)).length>1);
+		for(const id of ids)metadata.delete(id);
+		const title=ids.length?[...new Set(ids.map(n=>n.title))].join(', ')+' • ':'';
+		notes.push({level:ids.length?'error':'warn',title:title+(same?'Identical copies • ':'Same filename • ')+dll,
 			detail:files.join('\n')+(same?'\nThe contents match exactly.':'\nDifferent or unreadable files. No copy was removed.'),
-			copies:same?files:undefined});
+			copies:same&&files.every(f=>/^BepInEx[\\/]plugins[\\/]/i.test(f))?files:undefined});
 	}
-	notes.push(...(report.meta.notes ?? []));
+	notes.push(...metadata);
 	const updates = query.updates.map(u=>({ ...u, mod:query.mods.find(m=>m.data.uuid===u.updatedId.packageUuid || keyOf(m)===dep(u.fullName).key) }));
 	return {notes,order,updates};
 }
