@@ -42,22 +42,55 @@ fn log_tail(path: &Path, previous: &str) -> Value {
     }
 }
 
+fn provision_inspector() -> eyre::Result<PathBuf> {
+    use eyre::ensure;
+    let program = include_bytes!(concat!(env!("OUT_DIR"), "/GalePlus.Inspect.exe")).as_slice();
+    let library = include_bytes!(concat!(env!("OUT_DIR"), "/Mono.Cecil.dll")).as_slice();
+    ensure!(!program.is_empty() && !library.is_empty(), "This build lacks the inspector. Install the current Windows beta.");
+    let digest = blake3::Hasher::new().update(program).update(library).finalize();
+    let dir = crate::util::path::default_app_cache_dir().join("inspector").join(digest.to_hex().to_string());
+    fs::create_dir_all(&dir)?;
+    for (name,bytes) in [("Mono.Cecil.dll",library),("GalePlus.Inspect.exe",program)] {
+        let target=dir.join(name);
+        if fs::read(&target).is_ok_and(|data|data==bytes) {continue;}
+        let mut temp=tempfile::NamedTempFile::new_in(&dir)?;
+        temp.write_all(bytes)?;
+        temp.persist(&target)?;
+        ensure!(fs::read(&target)?==bytes, "Unable to verify {name}");
+    }
+    Ok(dir.join("GalePlus.Inspect.exe"))
+}
+
 fn inspect(root: &Path, game: &Path, files: &[String]) -> Result<Value,String> {
-    let exe = std::env::current_exe().map_err(|e|e.to_string())?.with_file_name("GalePlus.Inspect.exe");
-    if !exe.is_file() { return Err("Inspector missing. Extract the complete Windows beta archive.".into()); }
+    let exe = provision_inspector().map_err(|e|format!("Unable to prepare the bundled inspector. {e}"))?;
     let mut list = tempfile::NamedTempFile::new().map_err(|e|e.to_string())?;
     for name in files {
         writeln!(list,"{name}").map_err(|e|e.to_string())?;
     }
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.current_dir(exe.parent().unwrap());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
     let out = cmd.arg(game).arg(list.path()).arg(root).output().map_err(|e|e.to_string())?;
-    if !out.status.success() { return Err("Metadata inspector failed. Check the included Mono.Cecil.dll.".into()); }
+    if !out.status.success() { return Err("The bundled inspector could not read this profile. Check Windows app permissions and rescan.".into()); }
     serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())
+}
+
+fn identical_files(root:&Path, files:&[String]) -> bool {
+    let mut first=None;
+    for file in files {
+        let path=root.join(file);
+        let Ok(mut f)=File::open(path) else {return false};
+        let mut hash=blake3::Hasher::new();
+        if std::io::copy(&mut f,&mut hash).is_err() {return false;}
+        let digest=hash.finalize();
+        if first.is_some_and(|expected|expected!=digest) {return false;}
+        first=Some(digest);
+    }
+    files.len()>1
 }
 
 fn files_report(root: PathBuf, dir: Option<PathBuf>, peak: bool) -> Value {
@@ -81,6 +114,7 @@ fn files_report(root: PathBuf, dir: Option<PathBuf>, peak: bool) -> Value {
         }
     }
     let duplicates: Vec<_> = names.into_values().filter(|v|v.len()>1).collect();
+    let identical: Vec<_> = duplicates.iter().filter(|group| identical_files(&root,group)).collect();
     let mut build = None;
     let mut api = PathBuf::new();
     if let Some(dir) = &dir {
@@ -94,7 +128,7 @@ fn files_report(root: PathBuf, dir: Option<PathBuf>, peak: bool) -> Value {
     }
     let meta = inspect(&root,&api,&files).unwrap_or_else(|e|json!({"error":e}));
     json!({"build":build,"located":dir.is_some(),"api":api.is_file(),"count":files.len(),
-           "core":base.join("core/BepInEx.dll").is_file(),"duplicates":duplicates,
+           "core":base.join("core/BepInEx.dll").is_file(),"duplicates":duplicates,"identical":identical,
            "observer":root.join(OBSERVER_FILE).is_file(),"bundled":!OBSERVER.is_empty(),
            "unreadable":unreadable,"meta":meta})
 }
@@ -239,13 +273,43 @@ pub fn diagnostic_previous(app: AppHandle,id:i64) -> crate::util::cmd::Result<Ve
     Ok(serde_json::from_reader(f.take(12_000_000)).map_err(eyre::Report::from)?)
 }
 
+
+// The UI supplies relative plugin names only. Verify the complete group again
+// immediately before a reversible rename. Never unlink an installed DLL.
 #[tauri::command]
-pub fn diagnostic_dependency(app: AppHandle, id: i64, dependency: crate::thunderstore::VersionIdent) -> crate::util::cmd::Result<crate::thunderstore::ModId> {
+pub fn diagnostic_copies(app:AppHandle,id:i64,keep:String,files:Vec<String>)->crate::util::cmd::Result<()> {
+    use eyre::Context;
+    super::super::server::ensure_active_profile_unlocked(&app)?;
     let manager=app.lock_manager();
     let p=manager.active_profile();
-    let store=app.lock_thunderstore();
-    require(p.id==id && !p.mods.iter().any(|m|&*m.full_name()==dependency.full_name()),"Profile changed or dependency already present")?;
-    let parent=p.mods.iter().find(|m|m.enabled && m.direct_dependencies(&store).is_some_and(|deps|deps.contains(&dependency)))
-        .ok_or_else(||eyre::eyre!("Requirement no longer present"))?;
-    Ok(store.find_ident(&dependency,crate::thunderstore::FromBackend::Prefer(parent.backend()))?.into())
+    require(p.id==id && !p.missing && p.sync.is_none() && !app.install_queue().lock().has_any_for_profile(id),"Profile changed or install pending")?;
+    let base=p.path.join("BepInEx/plugins").canonicalize().context("Cannot read plugins folder")?;
+    require(base.starts_with(p.path.canonicalize().context("Profile unavailable")?), "Unsafe plugins folder")?;
+    require(files.contains(&keep) && files.len()>=2 && files.len()<=128, "Select a copy to keep")?;
+    let name=Path::new(&keep).file_name().and_then(|s|s.to_str()).unwrap_or_default();
+    require(name.to_lowercase().ends_with(".dll"),"Select a plugin DLL")?;
+    let mut moves=Vec::new();
+    let mut unique=std::collections::HashSet::new();
+    for relative in &files {
+        let path=Path::new(relative);
+        require(path.components().all(|c|matches!(c,std::path::Component::Normal(_))) &&
+            path.file_name().and_then(|s|s.to_str()).is_some_and(|f|f.eq_ignore_ascii_case(name)), "Invalid duplicate file")?;
+        let file=p.path.join(path);
+        let real=file.canonicalize().context("DLL missing")?;
+        require(real.starts_with(&base) && file.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()>0)
+             && unique.insert(real.to_string_lossy().to_lowercase()), "Only distinct installed plugin files can be disabled")?;
+        if *relative!=keep {
+            let disabled=file.with_extension("dll.gp-disabled");
+            require(!disabled.exists(),"A disabled backup already exists. Check the plugin folder.")?;
+            moves.push((file,disabled));
+        }
+    }
+    require(identical_files(&p.path,&files),"The DLLs no longer match. Rescan first.")?;
+    for (i,(from,to)) in moves.iter().enumerate() {
+        if let Err(e)=fs::rename(from,to) {
+            for (orig,backup) in moves[..i].iter().rev(){let _=fs::rename(backup,orig);}
+            return Err(eyre::eyre!("Could not disable the extra DLL. Close the game and retry. {e}").into());
+        }
+    }
+    Ok(())
 }

@@ -3,14 +3,16 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import { listen } from '@tauri-apps/api/event';
 	import { confirm } from '@tauri-apps/plugin-dialog';
-	import Icon from '@iconify/svelte';
+	import { healthBadge } from './status.svelte';
+	import { profileQuery } from '$lib/state/misc.svelte';
+	import { customOrder, findingKey, planRepairs, preferredCopy, type Target } from './repair';
 	import * as api from '$lib/api';
 	import Dialog from '$lib/components/ui/Dialog.svelte';
 	import profiles from '$lib/state/profile.svelte';
 	import games from '$lib/state/game.svelte';
 	import config from '$lib/state/config.svelte';
 	import { pushToast } from '$lib/toast';
-	import { ImportConfigOption, type ModId, type FetchEvent, type LegacyImportData, type ConfigEntryId,
+	import { ImportConfigOption, type FetchEvent, type LegacyImportData, type ConfigEntryId,
 		type ProfileQuery, type ProfileMod, type ConfigFile } from '$lib/types';
 	import { analyzeLog, compare, configDiff, health, nameOf, settings, testGroup,
 		type Finding, type LogData, type Report, type Scan } from './checks';
@@ -20,7 +22,24 @@
 	const supported=$derived(slug==='lethal-company' || slug==='peak');
 	const id=$derived(profiles.activeId);
 	const writable=$derived(!profiles.activeLocked && !profiles.active?.sync && !profiles.active?.missing);
-	const tabs=['Overview','Conflicts','Logs','Load order','Config','Multiplayer','Snapshots','Troubleshoot'];
+	const tabs=['Overview','Conflicts','Logs','Load order','Config','Multiplayer','Snapshots','Troubleshoot','Ignored'];
+	let ignored=$state.raw<Record<string,string>>({});
+	const ignoreKey=$derived('gp-ignore-v1-'+slug+'-'+id);
+	function isIgnored(n:Finding){return !!ignored[findingKey(n,report?.build)];}
+	function setIgnored(next:Record<string,string>){
+		try {localStorage.setItem(ignoreKey,JSON.stringify(next));ignored=next;}
+		catch {notice='Unable to save ignored issues. Check available storage.';}
+	}
+	function dismiss(n:Finding){
+		setIgnored({...ignored,[findingKey(n,report?.build)]:n.title});
+	}
+	function restore(key:string){
+		const next={...ignored};delete next[key];setIgnored(next);
+	}
+	let results=$state<string[]>([]);
+	let autoSort=$state(false);
+	let lastOrderError=$state('');
+	const autoKey=$derived('gp-sort-'+slug+'-'+id);
 	let tab=$state('Overview'), open=$state(false), busy=$state(false), working=$state(false);
 	let pending=$state<{id:number; args?:string}|null>(null);
 	let failure=$state(''), notice=$state(''), search=$state(''), changed=$state(false);
@@ -42,22 +61,27 @@
 	const activeTrial=$derived(trial?.id===id?trial:null);
 	const scan=$derived(query && report ? health(query,report) : null);
 	const cfg=$derived(settings(files,slug));
-	const problems=$derived([...(scan?.notes ?? []),...cfg.notes].sort((a,b)=>rank(a)-rank(b)));
+	const allProblems=$derived([...(scan?.notes ?? []),...cfg.notes].sort((a,b)=>rank(a)-rank(b)));
+	const problems=$derived(allProblems.filter(n=>!isIgnored(n)));
 	const alerts=$derived(problems.filter(n=>n.level!=='info'));
 	const updates=$derived(scan?.updates ?? []);
 	
 	const rows=$derived(cfg.rows.filter(r=>(!changed||r.changed) && (r.label+' '+r.value+' '+r.entry.description).toLowerCase().includes(search.toLowerCase())));
 	const diffs=$derived(friend && query ? compare(query.mods,friend) : []);
 	const snapshots=$derived(profiles.list.filter(p=>p.name.startsWith('GP Snapshot ')&&!p.missing).sort((a,b)=>b.id-a.id));
-	const parsed=$derived(logs.map((l,i)=>({
+	const rawLogs=$derived(logs.map((l,i)=>({
 		source:sources[i],
 		log:l, fresh:!!(launched && l?.key && l.key!==baseline[i] && (l.time??0)>=launched-2000),
 		...analyzeLog(l?.text??'',query?.mods)
 	})));
+	const parsed=$derived(rawLogs.map(p=>({...p,notes:p.notes.filter(n=>!isIgnored(n))})));
 	const recentErrors=$derived(parsed[0]?.notes.filter(n=>n.level==='error'||/API or library mismatch|Plugin or dependency failed|Patch failed/.test(n.title))??[]);
 	const live=$derived(parsed.filter(p=>p.fresh).flatMap(p=>p.notes));
 	const count=$derived(alerts.length+live.length);
 	const danger=$derived([...alerts,...live].some(n=>n.level==='error'));
+	$effect(()=>{
+		healthBadge.count=count;healthBadge.danger=danger;healthBadge.busy=busy||working;healthBadge.failed=!!failure;
+	});
 	const key=$derived('gp-good-'+slug+'-'+id);
 	let good=$state<{build:string|null;mods:string[];snapshot:number}|null>(null);
 	const inventory=$derived((query?.mods??[]).map(m=>nameOf(m)+' '+(m.data.version??'?')+(m.enabled?'':' (off)')));
@@ -67,13 +91,20 @@
 	function reason(e:unknown){return (e as {message?:string})?.message ?? String(e);}
 	function schedule(){
 		clearTimeout(timer);
-		timer=setTimeout(()=>void rescan(),500);
+		timer=setTimeout(()=>{
+			if(working||busy||!supported)return;
+			void rescan();
+		},700);
 	}
 	$effect(()=>{
 		const current=id, game=slug;
 		untrack(()=>{
 			serial++; busy=false; comparison=null; archived=[]; pending=null; launched=0; logs=[]; query=null; report=null; files=[];
-			failure=''; notice=''; friend=null;syncConfig=false; code=''; chosen=[]; search=''; good=null;
+			failure=''; notice=''; friend=null;syncConfig=false; code=''; chosen=[]; search=''; good=null;ignored={};results=[];autoSort=false;lastOrderError='';
+			try {
+				ignored=JSON.parse(localStorage.getItem(ignoreKey)??'{}')??{};
+				autoSort=localStorage.getItem(autoKey)==='true';
+			} catch {}
 			if(!working){open=false;tab='Overview';}
 			if(current!==null && supported) {
 				try { good=JSON.parse(localStorage.getItem('gp-good-'+game+'-'+current)??'null'); } catch {}
@@ -87,7 +118,7 @@
 		const listeners=[
 			listen<FetchEvent>('fetch_event',e=>{if(e.payload.type==='done')schedule();}),
 			listen('profile_changed',schedule),
-			listen('gp-diagnostics',()=>show('Overview'))
+			listen('gp-diagnostics',()=>show(live.length?'Logs':'Overview'))
 		];
 		const interval=setInterval(()=>void poll(),4000);
 		return ()=>{serial++; clearInterval(interval); clearTimeout(timer); listeners.forEach(l=>void l.then(off=>off()));};
@@ -106,6 +137,14 @@
 			]);
 			if(token!==serial) return false;
 			lastScan=Date.now();query=q; files=configs; report=data.report; logs=data.logs;
+			if(autoSort && writable && !working && !q.unknownMods.length){
+				try {
+					if(!await api.profile.install.hasPendingInstallations() && token===serial){
+						await sortProfile(q,false);
+						lastOrderError='';
+					}
+				}catch(e){lastOrderError=reason(e);}
+			}
 			return true;
 		}catch(e){
 			if(token===serial){failure='Scan incomplete • '+reason(e);query=null;report=null;files=[];}
@@ -141,7 +180,7 @@
 		if(id!==before)return;
 		pending={id:before,args};notice='';tab='Overview';open=true;
 		const ready=await rescan();
-		if(ready && pending && !live.length && !(good?.build && report?.build && good.build!==report.build) && !recentErrors.length && !alerts.length && !updates.some(u=>u.mod?.enabled&&!u.ignore)) await launch();
+		if(ready && pending && !live.length && !(good?.build && report?.build && good.build!==report.build) && !recentErrors.length && !alerts.length  && !lastOrderError) await launch();
 	}
 	async function launch(){
 		const request=pending;
@@ -191,11 +230,85 @@
 	async function edit(path:string){
 		await config.refresh();config.gotoModConfig(path);open=false;
 	}
-	async function installDependency(dependency:string){
-		const mod=await invoke<ModId>('diagnostic_dependency',{id,dependency});
-		if(!await confirm('Save a snapshot and install '+dependency+' with its requirements?'))return;
+	function states(q:ProfileQuery){
+		return q.mods.map(m=>({uuid:m.data.uuid,version:m.data.version,enabled:m.enabled}));
+	}
+	async function sortProfile(q:ProfileQuery,manual:boolean){
+		const order=customOrder(q);
+		const moved=order.some((uuid,i)=>uuid!==q.mods[i].data.uuid);
+		if(moved)await invoke('diagnostic_sort',{id,expected:states(q),order});
+		if(moved||manual){
+			profileQuery.current.sortBy='custom';
+			profileQuery.current.sortOrder='ascending';
+			if(moved)await profiles.refresh();
+		}
+		return moved;
+	}
+	async function sortNow(){
+		if(!query||!writable)return;
+		const moved=await sortProfile(query,true);
+		lastOrderError='';
+		notice=moved?'Saved dependency order to the Custom list.':'Dependencies already come first.';
+	}
+	function chooseSort(value:boolean){
+		autoSort=value;
+		localStorage.setItem(autoKey,String(value));
+		lastOrderError='';
+		if(value)void act(sortNow);
+	}
+	async function removeCopies(files:string[],keep:string){
+		await invoke('diagnostic_copies',{id,files,keep});
+	}
+	async function keepCopy(files:string[],keep:string){
+		if(!await confirm('Save a snapshot, keep '+keep+' and disable the other identical DLL copies? Close the game first.'))return;
 		await copy('Snapshot');
-		await api.profile.install.mod(mod);
+		await removeCopies(files,keep);
+		notice='Kept '+keep+'. Restore the snapshot to undo.';
+	}
+	async function repair(){
+		const original=id;
+		results=[];
+		if(!writable || original===null || !await rescan() || !query || !report || original!==id)return;
+		const q=query;
+		const skip=new Set(allProblems.filter(n=>isIgnored(n)&&n.dependency).map(n=>n.dependency!));
+		const plan=await planRepairs(q,skip,wanted=>invoke<Target[]>('diagnostic_catalog',{id:original,wanted}));
+		const extras=problems.flatMap(n=>{
+			if(!n.copies)return [];
+			const keep=preferredCopy(n.copies);
+			return keep?[{files:n.copies,keep}]:[];
+		});
+		if(original!==id)throw Error('Profile changed. Scan again.');
+		results=plan.skipped;
+		let checkpoint:number|null=null;
+		try{
+			const needsSort=(()=>{try{return customOrder(q).some((u,i)=>u!==q.mods[i].data.uuid);}catch{return false;}})();
+			if(plan.changes.length||extras.length||needsSort){
+				checkpoint=await copy('Snapshot');
+				if(original!==id)throw Error('Profile changed.');
+			}
+			if(plan.changes.length){
+				await invoke('diagnostic_repair',{id:original,expected:states(q),changes:plan.changes});
+				results=[...plan.changes.map(c=>({install:'Installed ',update:'Updated ',enable:'Enabled '})[c.action]+c.ident),...results];
+				if(!await rescan())throw Error('Could not verify the repaired profile.');
+			}
+			for(const {files,keep} of extras){
+				if(original!==id)throw Error('Profile changed.');
+				if(!report.identical?.some(g=>g.length===files.length&&g.every(f=>files.includes(f))))continue;
+				try{
+					await removeCopies(files,keep);
+					results.push('Kept '+keep+' and disabled '+(files.length-1)+' identical extra copies.');
+				}catch(e){results.push(reason(e));}
+			}
+			if(original!==id)throw Error('Profile changed.');
+			try{
+				if(query && await sortProfile(query,true))results.push('Saved dependency-first order.');
+			}catch(e){results.push(reason(e));}
+			if(!await rescan())throw Error('Could not verify the result.');
+			notice=(checkpoint?'Snapshot saved. ':'')+(alerts.length?alerts.length+' issues still need review.':'No active preflight warnings remain.');
+			tab='Overview';
+		}catch(e){
+			throw Error(reason(e)+(checkpoint?' Open Snapshots to restore the copy saved before this attempt.':''));
+		}
 	}
 	async function toggle(m:ProfileMod){
 		if(!await confirm((m.enabled?'Disable ':'Enable ')+nameOf(m)+' in this profile?'))return;
@@ -263,35 +376,45 @@
 			<strong>{n.title}</strong>
 			{#if n.count && n.count>1}<b>×{n.count}</b>{/if}
 			{#if n.path}<button onclick={()=>edit(n.path!)}>Edit</button>{/if}
-			{#if n.dependency && writable}<button disabled={working||busy} onclick={()=>act(()=>installDependency(n.dependency!))}>Install requirement</button>{/if}
+			<button class="dismiss" disabled={working} title="Ignore this finding in the current profile" onclick={()=>dismiss(n)}>✓ False positive</button>
 			{#if n.mod && writable}<button disabled={working||busy} onclick={()=>act(()=>toggle(n.mod!))}>{n.mod.enabled?'Disable':'Enable'}</button>{/if}
 		</div>
 		<p class="evidence">{n.detail}</p>
+		{#if n.copies && writable}
+			<details><summary>Choose which identical copy to keep</summary>
+				{#each n.copies as file}
+					<button disabled={busy||working} onclick={()=>act(()=>keepCopy(n.copies!,file))}>Keep {file}</button>
+				{/each}
+			</details>
+		{/if}
 	</article>
 {/snippet}
 
 {#if supported}
-	<button class="badge" class:danger class:attention={!danger && (count>0||!!failure)}
-		title="GalePlus diagnostics" aria-label="Open GalePlus diagnostics" onclick={()=>show(live.length?'Logs':'Overview')}>
-		<Icon icon="mdi:heart-pulse" width="19" />
-		{busy?'…':failure?'Retry':count?count:updates.length?updates.length+' ↑':launched?'Live':'Health'}
-	</button>
 	<Dialog bind:open title={pending?'Before you launch':'Diagnostics'} large canClose={!working}>
 		<div class="gp">
 			<div class="line summary">
 				<span>{games.active?.name} / <strong>{profiles.active?.name}</strong></span>
 				<span>Steam build {report?.build??'unknown'}</span>
+				{#if writable}<button disabled={working||busy||!query} class="primary" onclick={()=>act(repair)}>{working?'Working…':'Fix & sort'}</button>{/if}
 				<button disabled={working||busy} onclick={()=>rescan()}>{busy?'Scanning…':'Rescan'}</button>
 			</div>
 			<nav aria-label="Diagnostic tools">
 				{#each tabs as page}
-					<button class:current={tab===page} onclick={()=>{tab=page;limit=80;}}>{page}{page==='Logs' && live.length?' ('+live.length+')':''}</button>
+					<button class:current={tab===page} onclick={()=>{tab=page;limit=80;}}>{page}{page==='Ignored'?' ('+Object.keys(ignored).length+')':''}{page==='Logs' && live.length?' ('+live.length+')':''}</button>
 				{/each}
 			</nav>
 			{#if failure}<article class="error" role="alert">{failure}</article>{/if}
 			{#if notice}<article class="info" role="status">{notice}</article>{/if}
+			{#if lastOrderError}<article class="warn">{lastOrderError}</article>{/if}
 			<div class="body">
 				{#if tab==='Overview'}
+					{#if writable}<p>Fix &amp; sort saves a snapshot, repairs agreed dependencies, disables identical extras with a clear package owner and sorts your list. Close the game first.</p>{/if}
+					{#if results.length}
+						<details open><summary>Repair report</summary>
+							{#each results as item}<div>{item}</div>{/each}
+						</details>
+					{/if}
 					<div class="metrics">
 						<button onclick={()=>tab='Conflicts'}><strong>{query?alerts.length:'—'}</strong>Preflight issues</button>
 						<button onclick={()=>tab='Logs'}><strong>{launched?live.length:'—'}</strong>Live errors</button>
@@ -331,6 +454,15 @@
 							</div></article>
 						{/each}
 					{/if}
+				{:else if tab==='Ignored'}
+					<p>Ignored findings won’t interrupt launch. A different game build or changed evidence can bring them back.</p>
+					{#if Object.keys(ignored).length}<button onclick={()=>setIgnored({})}>Restore all</button>{/if}
+					{#each Object.entries(ignored) as [hash,title]}
+						<article class="info"><div class="line"><strong>{title}</strong>
+							<button onclick={()=>restore(hash)}>Restore</button></div>
+							<p class="evidence">{allProblems.find(n=>findingKey(n,report?.build)===hash)?.detail??'Saved for this profile.'}</p>
+						</article>
+					{:else}<p>No ignored findings.</p>{/each}
 				{:else if tab==='Conflicts'}
 					<p>Red indicates a direct problem. Amber needs review. Shared patch targets are informational and may be intentional.</p>
 					{#each problems.slice(0,limit) as note}{@render finding(note)}{:else}<p>No findings to display.</p>{/each}
@@ -355,11 +487,16 @@
 					{#each archived as past,i}
 						{#if past?.text}
 							<h3>Archived {sources[i]} · {new Date(past.time??0).toLocaleString()}</h3>
-							{#each analyzeLog(past.text).notes as n}{@render finding(n)}{:else}<p>No signals in this excerpt.</p>{/each}
+							{#each analyzeLog(past.text).notes.filter(n=>!isIgnored(n)) as n}{@render finding(n)}{:else}<p>No signals in this excerpt.</p>{/each}
 						{/if}
 					{/each}
 					<p>Mentions in a stack trace are clues. An exception alone does not establish a crash.</p>
 				{:else if tab==='Load order'}
+					<div class="line">
+						<button class="primary" disabled={!writable||!query||working||busy} onclick={()=>act(sortNow)}>Sort dependencies first</button>
+						<label><input type="checkbox" checked={autoSort} disabled={!writable||busy||working} onchange={e=>chooseSort(e.currentTarget.checked)}/> Auto-sort after mod changes</label>
+					</div>
+					<p>GalePlus saves the Custom list order. BepInEx controls actual startup and Harmony controls patch priorities.</p>
 					<h3>Runtime Harmony inspection</h3>
 					<p>Optional BepInEx plugin for this profile. It records shared targets, owners and priorities at 12 and 60 seconds. Close the game before changing it.</p>
 					{#if report?.bundled}
@@ -375,7 +512,7 @@
 					<h3>Observed BepInEx loading sequence</h3>
 					{#each parsed[0]?.loaded??[] as item,i}<div>{i+1}. {item}</div>{:else}<p>No loader entries in the available log.</p>{/each}
 					<h3>Recommended dependency order</h3>
-					<p>Based on package requirements. BepInEx controls initialization. Rearranging Gale’s list does not force patch priority.</p>
+					<p>Enabled mods are listed after their requirements.</p>
 					{#each scan?.order??[] as m,i}
 						<article class="info"><strong>{i+1}. {nameOf(m)}</strong>
 							{#if m.data.dependencies?.length}<p>Requires {m.data.dependencies.join(', ')}</p>{/if}
@@ -386,7 +523,7 @@
 						<input type="search" placeholder="Search across mods, settings and values" bind:value={search} aria-label="Find settings"/>
 						<label><input type="checkbox" bind:checked={changed}/> Changed only</label>
 					</div>
-					{#each cfg.notes as note}{@render finding(note)}{/each}
+					{#each cfg.notes.filter(n=>!isIgnored(n)) as note}{@render finding(note)}{/each}
 					<h3>{rows.length} settings</h3>
 					{#each rows.slice(0,limit) as row}
 						<article class="info">
@@ -469,11 +606,14 @@
 {/if}
 
 <style>
-	.badge,.gp button{border-radius:7px;font-weight:600;font-size:.82rem;line-height:1.25;padding:.5rem .65rem;background:color-mix(in srgb,currentColor 8%,transparent)}
-	.badge{display:flex;align-items:center;gap:5px;white-space:nowrap;color:var(--color-accent-500)}
-	.badge.danger{color:#e85358}.badge.attention{color:#cc8617}
+	.gp button{border-radius:7px;font-weight:600;font-size:.82rem;line-height:1.25;padding:.5rem .65rem;background:color-mix(in srgb,currentColor 8%,transparent)}
+	.gp button.dismiss{font-size:.75rem;opacity:.85}
+	.gp summary{cursor:pointer;font-weight:600;padding:.45rem 0}
+	.gp details{margin:.4rem 0}
+	.gp details button{display:block;margin:.25rem 0;text-align:left}
+	.gp details div{padding:.2rem .4rem}
 	.gp{font-size:.875rem;line-height:1.45;overflow-wrap:anywhere}
-	.gp button:hover,.badge:hover{background:color-mix(in srgb,currentColor 15%,transparent)}
+	.gp button:hover{background:color-mix(in srgb,currentColor 15%,transparent)}
 	.gp button:disabled{opacity:.45;cursor:default}
 	.line,nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin:.45rem 0}
 	.summary span:first-child,.line strong{flex:1;min-width:10rem}

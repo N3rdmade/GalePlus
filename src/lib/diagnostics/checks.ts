@@ -8,6 +8,8 @@ export interface Finding {
 	path?: string;
 	mod?: ProfileMod;
 	dependency?: string;
+	context?: string;
+	copies?: string[];
 }
 export interface Report {
 	build: string | null;
@@ -19,6 +21,7 @@ export interface Report {
 	count: number;
 	unreadable: number;
 	duplicates: string[][];
+	identical?: string[][];
 	meta: { notes?: Finding[]; pluginCount?: number; patchCount?: number; apiChecked?: boolean; error?: string };
 }
 export interface LogData { key?: string; text?: string; time?: number; truncated?: boolean; error?: boolean }
@@ -56,10 +59,10 @@ export function health(query: ProfileQuery, report: Report) {
 			if (!target?.enabled) {
 				const uncertain = !target && query.unknownMods.length>0;
 				notes.push({level:uncertain?'warn':'error',title:nameOf(mod)+' • '+(target?'disabled':uncertain?'unverified':'missing')+' dependency',
-					detail:raw+' • '+(target?'Enable it before launching.':uncertain?'Refresh the catalog and recheck.':'Install it from Browse.'),mod:target,dependency:!target&&!uncertain?raw:undefined});
+					detail:raw+' • '+(target?'Enable it before launching.':uncertain?'Refresh the catalog and recheck.':'Install it from Browse.'),mod:target,dependency:raw,context:mod.data.version??undefined});
 			} else {
 				if(d.version && target.data.version && older(target.data.version,d.version))
-					notes.push({level:'warn',title:nameOf(mod)+' requests '+raw,detail:'Installed '+target.data.version+' is older. Check the author’s requirements.',mod:target});
+					notes.push({level:'warn',title:nameOf(mod)+' requests '+raw,detail:'Installed '+target.data.version+' is older. Check the author’s requirements.',mod:target,dependency:raw,context:mod.data.version??undefined});
 				visit(target);
 			}
 		}
@@ -72,12 +75,21 @@ export function health(query: ProfileQuery, report: Report) {
 	if (query.mods.length+query.unknownMods.length<query.totalModCount)
 		notes.push({level:'warn',title:'Incomplete profile listing',detail:'Some installed packages could not be checked.'});
 	if (!report.core) notes.push({level:'error',title:'BepInEx loader not found',detail:'Install or enable BepInExPack. The profile has no active BepInEx/core/BepInEx.dll.'});
-	if (!report.located || !report.api || !report.meta.apiChecked) notes.push({level:'warn',title:'Game API compatibility unknown',detail:'Check the game directory and extract the complete beta ZIP. Assembly-CSharp.dll was not inspected.'});
+	if (!report.located || !report.api) notes.push({level:'warn',title:'Game files not located',detail:'Select the game installation folder in Settings. Assembly-CSharp.dll was not found.'});
+	else if (!report.meta.apiChecked && !report.meta.error && !report.meta.notes?.some(n=>n.title==='Cannot inspect game API'))
+		notes.push({level:'warn',title:'Game API check incomplete',detail:'The installed game assembly could not be read.'});
 	if (report.unreadable) notes.push({level:'warn',title:'Incomplete file scan',detail:report.unreadable+' paths could not be inspected.'});
 	if (active.length && report.count===0 && active.some(m=>!m.data.name.toLowerCase().includes('bepinexpack')))
 		notes.push({level:'warn',title:'No active plugin files',detail:'No DLLs found in plugins or patchers. Check the install location unless these are content-only mods.'});
 	if (report.meta.error) notes.push({level:'warn',title:'DLL inspection unavailable',detail:report.meta.error});
-	for(const files of report.duplicates) notes.push({level:'warn',title:'Repeated DLL name',detail:files.join(' • ')+' — Libraries can be intentionally shared. Check versions before disabling anything.'});
+	for(const group of report.duplicates) {
+		const files=[...group].sort();
+		const same=report.identical?.some(g=>g.length===files.length&&g.every(f=>files.includes(f)));
+		const dll=files[0].split(/[\\/]/).pop();
+		notes.push({level:'warn',title:(same?'Identical copies • ':'Same filename • ')+dll,
+			detail:files.join('\n')+(same?'\nThe contents match exactly.':'\nDifferent or unreadable files. No copy was removed.'),
+			copies:same?files:undefined});
+	}
 	notes.push(...(report.meta.notes ?? []));
 	const updates = query.updates.map(u=>({ ...u, mod:query.mods.find(m=>m.data.uuid===u.updatedId.packageUuid || keyOf(m)===dep(u.fullName).key) }));
 	return {notes,order,updates};

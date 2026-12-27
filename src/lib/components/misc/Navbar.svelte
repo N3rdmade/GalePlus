@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { healthBadge } from '$lib/diagnostics/status.svelte';
 	import Icon from '@iconify/svelte';
 	import { emit } from '@tauri-apps/api/event';
 	import NavbarLink from './NavbarLink.svelte';
@@ -47,8 +48,14 @@
 	{/each}
 
 	{#if games.active?.slug === 'peak' || games.active?.slug === 'lethal-company'}
-		<button class="text-accent-500 flex justify-center rounded-lg py-2 hover:bg-primary-500/15" title="Diagnostics" aria-label="Diagnostics" onclick={() => emit('gp-diagnostics')}>
+		<button class="health text-accent-500 relative flex justify-center rounded-lg py-2 hover:bg-primary-500/15"
+			class:urgent={healthBadge.danger} class:review={!healthBadge.danger && (healthBadge.failed||healthBadge.count>0)}
+			title={healthBadge.busy?'Checking mods…':healthBadge.failed?'Scan incomplete':healthBadge.count+' issues • Diagnostics'}
+			aria-label={'Diagnostics • '+healthBadge.count+' issues'} onclick={() => emit('gp-diagnostics')}>
 			<Icon icon="mdi:heart-pulse" width="24" />
+			{#if healthBadge.busy || healthBadge.failed || healthBadge.count}
+				<span class="issueCount">{healthBadge.busy?'…':healthBadge.failed?'!':healthBadge.count>99?'99+':healthBadge.count}</span>
+			{/if}
 		</button>
 	{/if}
 
@@ -57,6 +64,12 @@
 </nav>
 
 <style>
+	.health.urgent {color:#ee6268}
+	.health.review {color:#d99725}
+	.issueCount {position:absolute;top:-2px;right:-6px;border-radius:12px;min-width:17px;padding:1px 4px;
+		font-size:11px;line-height:15px;font-weight:700;background:#283040;color:#fff}
+	.urgent .issueCount {background:#ba303d}
+	.review .issueCount {background:#945607}
 	.corner-notch {
 		--size: var(--radius-2xl);
 

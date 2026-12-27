@@ -28,6 +28,7 @@ pub mod export;
 pub mod import;
 pub mod install;
 pub mod launch;
+pub mod repair;
 pub mod server;
 pub mod sync;
 pub mod update;

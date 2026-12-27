@@ -26,7 +26,7 @@ jobs:
           workspaces: src-tauri
           shared-key: galeplus-beta-v1
       - run: dotnet build diagnostics/observer -c Release -o observer-out
-      - run: node --test diagnostics/checks.test.mjs
+      - run: node --test diagnostics/checks.test.mjs diagnostics/repair.test.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm locale:compile
       - run: pnpm check
@@ -34,6 +34,7 @@ jobs:
       - run: ./diagnostics/smoke.ps1
       - run: pnpm tauri build --no-bundle
         env:
+          GALEPLUS_WINDOWS_BETA: "1"
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
@@ -44,8 +45,6 @@ jobs:
           name: GalePlus-Windows-x64
           path: |
             GalePlus.exe
-            GalePlus.Inspect.exe
-            Mono.Cecil.dll
             Mono.Cecil.LICENSE.txt
             LICENSE*
           if-no-files-found: error
