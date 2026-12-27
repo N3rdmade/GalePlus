@@ -11,6 +11,13 @@ use std::{
 use tauri::AppHandle;
 use walkdir::WalkDir;
 
+fn require(condition: bool, message: &'static str) -> crate::util::cmd::Result<()> {
+    if !condition {
+        return Err(eyre::eyre!("{}",message).into());
+    }
+    Ok(())
+}
+
 fn stamp(path: &Path) -> Option<(u64,u64)> {
     let m = path.metadata().ok()?;
     if !m.is_file() { return None; }
@@ -125,10 +132,10 @@ pub async fn diagnostic_copy(app: AppHandle, id: i64, source: i64, kind: String)
     super::super::server::ensure_active_profile_unlocked(&app)?;
     let mut manager = app.lock_manager();
     let game = manager.active_game_mut();
-    eyre::ensure!(game.active_profile_id == id && !game.active_profile().missing,"Profile changed");
-    eyre::ensure!(matches!(kind.as_str(),"Snapshot"|"Test"|"Restored"|"Multiplayer"),"Unsupported copy type");
+    require(game.active_profile_id == id && !game.active_profile().missing,"Profile changed")?;
+    require(matches!(kind.as_str(),"Snapshot"|"Test"|"Restored"|"Multiplayer"),"Unsupported copy type")?;
     let old = game.profile(source)?;
-    eyre::ensure!(!old.missing && (source==id || (kind=="Restored" && old.name.starts_with("GP Snapshot "))), "Invalid source");
+    require(!old.missing && (source==id || (kind=="Restored" && old.name.starts_with("GP Snapshot "))), "Invalid source")?;
     let name = format!("GP {kind} {}",chrono::Local::now().format("%Y-%m-%d %H-%M-%S-%3f"));
     let result = game.duplicate_profile(name,source,app.db()).and_then(|p| {
         p.save(&app,false)?;
@@ -146,7 +153,7 @@ pub async fn diagnostic_trial(app: AppHandle, id: i64, disabled: Vec<uuid::Uuid>
     super::super::server::ensure_active_profile_unlocked(&app)?;
     let mut manager = app.lock_manager();
     let p=manager.active_profile_mut();
-    eyre::ensure!(p.id==id && p.name.starts_with("GP Test ") && p.sync.is_none(),"Select the test copy");
+    require(p.id==id && p.name.starts_with("GP Test ") && p.sync.is_none(),"Select the test copy")?;
     let changes: Vec<_> = p.mods.iter().filter(|m|original.contains(&m.uuid()) &&
         !m.full_name().starts_with("BepInEx-BepInExPack") && m.enabled==disabled.contains(&m.uuid()))
         .map(|m|m.uuid()).collect();
@@ -165,22 +172,22 @@ const OBSERVER_FILE: &str = "BepInEx/plugins/GalePlus.Observer.dll";
 
 #[tauri::command]
 pub fn diagnostic_observer(app: AppHandle, id: i64, enable: bool) -> crate::util::cmd::Result<()> {
-    use eyre::{ensure,Context};
+    use eyre::Context;
     super::super::server::ensure_active_profile_unlocked(&app)?;
     let manager=app.lock_manager();
     let p=manager.active_profile();
-    ensure!(!OBSERVER.is_empty() && p.id==id && !p.missing && p.sync.is_none() &&
-        matches!(p.game.slug.as_ref(),"peak"|"lethal-company"),"Observer unavailable");
+    require(!OBSERVER.is_empty() && p.id==id && !p.missing && p.sync.is_none() &&
+        matches!(p.game.slug.as_ref(),"peak"|"lethal-company"),"Observer unavailable")?;
     let target=p.path.join(OBSERVER_FILE);
     let dir=target.parent().unwrap();
     fs::create_dir_all(dir).context("Unable to open plugins folder")?;
-    ensure!(dir.canonicalize().context("Unable to resolve plugins")?.starts_with(p.path.canonicalize().context("Unable to resolve profile")?), "Unexpected plugins directory");
+    require(dir.canonicalize().context("Unable to resolve plugins")?.starts_with(p.path.canonicalize().context("Unable to resolve profile")?), "Unexpected plugins directory")?;
     if enable {
         let mut tmp=tempfile::NamedTempFile::new_in(dir).context("Unable to create observer")?;
         tmp.write_all(OBSERVER).context("Unable to save observer")?;
         tmp.persist_noclobber(target).context("Observer file already exists or cannot be installed")?;
     } else {
-        ensure!(fs::read(&target).context("Unable to check observer")? == OBSERVER,"File differs from this build. Check the plugins folder manually.");
+        require(fs::read(&target).context("Unable to check observer")? == OBSERVER,"File differs from this build. Check the plugins folder manually.")?;
         fs::remove_file(target).context("Close the game before removing the observer")?;
     }
     Ok(())
@@ -225,7 +232,7 @@ pub(super) fn archive(p: &super::super::Profile) -> eyre::Result<()> {
 
 #[tauri::command]
 pub fn diagnostic_previous(app: AppHandle,id:i64) -> crate::util::cmd::Result<Vec<Value>> {
-    eyre::ensure!(app.lock_manager().active_profile().id==id,"Profile changed");
+    require(app.lock_manager().active_profile().id==id,"Profile changed")?;
     let path=history_dir(id).join("previous.json");
     if !path.is_file() {return Ok(Vec::new())}
     let f=File::open(path).map_err(eyre::Report::from)?;
@@ -237,7 +244,7 @@ pub fn diagnostic_dependency(app: AppHandle, id: i64, dependency: crate::thunder
     let manager=app.lock_manager();
     let p=manager.active_profile();
     let store=app.lock_thunderstore();
-    eyre::ensure!(p.id==id && !p.mods.iter().any(|m|m.full_name().as_ref()==dependency.full_name()),"Profile changed or dependency already present");
+    require(p.id==id && !p.mods.iter().any(|m|&*m.full_name()==dependency.full_name()),"Profile changed or dependency already present")?;
     let parent=p.mods.iter().find(|m|m.enabled && m.direct_dependencies(&store).is_some_and(|deps|deps.contains(&dependency)))
         .ok_or_else(||eyre::eyre!("Requirement no longer present"))?;
     Ok(store.find_ident(&dependency,crate::thunderstore::FromBackend::Prefer(parent.backend()))?.into())
