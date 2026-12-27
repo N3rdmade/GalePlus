@@ -119,7 +119,8 @@
 		try{
 			const result=await invoke<Scan>('diagnostic_scan',{id,slug,full:false,previous:logs.map(l=>l?.key??'')});
 			if(token!==serial)return;
-			if(result.logs.every((l,i)=>l?.key===logs[i]?.key && l?.error===logs[i]?.error))return;\n			logs=result.logs.map((l,i)=>l?.key && l.key===logs[i]?.key ? logs[i] : l);
+			if(result.logs.every((l,i)=>l?.key===logs[i]?.key && l?.error===logs[i]?.error))return;
+			logs=result.logs.map((l,i)=>l?.key && l.key===logs[i]?.key ? logs[i] : l);
 			if(live.length && !announced){
 				announced=true;
 				pushToast({type:'error',name:'GalePlus • '+live[0].title,message:'Open Diagnostics → Logs for evidence and next steps.'});
