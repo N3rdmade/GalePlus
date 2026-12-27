@@ -7,6 +7,7 @@ export interface Finding {
 	count?: number;
 	path?: string;
 	mod?: ProfileMod;
+	dependency?: string;
 }
 export interface Report {
 	build: string | null;
@@ -55,7 +56,7 @@ export function health(query: ProfileQuery, report: Report) {
 			if (!target?.enabled) {
 				const uncertain = !target && query.unknownMods.length>0;
 				notes.push({level:uncertain?'warn':'error',title:nameOf(mod)+' • '+(target?'disabled':uncertain?'unverified':'missing')+' dependency',
-					detail:raw+' • '+(target?'Enable it before launching.':uncertain?'Refresh the catalog and recheck.':'Install it from Browse.'),mod:target});
+					detail:raw+' • '+(target?'Enable it before launching.':uncertain?'Refresh the catalog and recheck.':'Install it from Browse.'),mod:target,dependency:!target&&!uncertain?raw:undefined});
 			} else {
 				if(d.version && target.data.version && older(target.data.version,d.version))
 					notes.push({level:'warn',title:nameOf(mod)+' requests '+raw,detail:'Installed '+target.data.version+' is older. Check the author’s requirements.',mod:target});
@@ -73,6 +74,8 @@ export function health(query: ProfileQuery, report: Report) {
 	if (!report.core) notes.push({level:'error',title:'BepInEx loader not found',detail:'Install or enable BepInExPack. The profile has no active BepInEx/core/BepInEx.dll.'});
 	if (!report.located || !report.api || !report.meta.apiChecked) notes.push({level:'warn',title:'Game API compatibility unknown',detail:'Check the game directory and extract the complete beta ZIP. Assembly-CSharp.dll was not inspected.'});
 	if (report.unreadable) notes.push({level:'warn',title:'Incomplete file scan',detail:report.unreadable+' paths could not be inspected.'});
+	if (active.length && report.count===0 && active.some(m=>!m.data.name.toLowerCase().includes('bepinexpack')))
+		notes.push({level:'warn',title:'No active plugin files',detail:'No DLLs found in plugins or patchers. Check the install location unless these are content-only mods.'});
 	if (report.meta.error) notes.push({level:'warn',title:'DLL inspection unavailable',detail:report.meta.error});
 	for(const files of report.duplicates) notes.push({level:'warn',title:'Repeated DLL name',detail:files.join(' • ')+' — Libraries can be intentionally shared. Check versions before disabling anything.'});
 	notes.push(...(report.meta.notes ?? []));

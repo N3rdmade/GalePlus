@@ -108,7 +108,7 @@
 	}
 
 	async function startGame(args?: string, checkedProfile?: number) {
-		launchDialogOpen = true;
+		launchDialogOpen = checkedProfile === undefined;
 		try {
 			await api.profile.launch.launchGame(mode.current === 'vanilla', args, checkedProfile);
 		} catch {

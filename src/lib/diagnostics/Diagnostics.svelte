@@ -10,7 +10,7 @@
 	import games from '$lib/state/game.svelte';
 	import config from '$lib/state/config.svelte';
 	import { pushToast } from '$lib/toast';
-	import { ImportConfigOption, type FetchEvent, type LegacyImportData, type ConfigEntryId,
+	import { ImportConfigOption, type ModId, type FetchEvent, type LegacyImportData, type ConfigEntryId,
 		type ProfileQuery, type ProfileMod, type ConfigFile } from '$lib/types';
 	import { analyzeLog, compare, configDiff, health, nameOf, settings, testGroup,
 		type Finding, type LogData, type Report, type Scan } from './checks';
@@ -36,6 +36,7 @@
 	let limit=$state(80);
 	let serial=0, pollBusy=false, announced=false;
 	let timer: ReturnType<typeof setTimeout>;
+	let lastScan=$state(0);
 	type Trial = {id:number; origin:number; mods:ProfileMod[]; pool:string[]; disabled:string[]; round:number};
 	let trial=$state.raw<Trial|null>(null);
 	const activeTrial=$derived(trial?.id===id?trial:null);
@@ -44,6 +45,7 @@
 	const problems=$derived([...(scan?.notes ?? []),...cfg.notes].sort((a,b)=>rank(a)-rank(b)));
 	const alerts=$derived(problems.filter(n=>n.level!=='info'));
 	const updates=$derived(scan?.updates ?? []);
+	
 	const rows=$derived(cfg.rows.filter(r=>(!changed||r.changed) && (r.label+' '+r.value+' '+r.entry.description).toLowerCase().includes(search.toLowerCase())));
 	const diffs=$derived(friend && query ? compare(query.mods,friend) : []);
 	const snapshots=$derived(profiles.list.filter(p=>p.name.startsWith('GP Snapshot ')&&!p.missing).sort((a,b)=>b.id-a.id));
@@ -52,6 +54,7 @@
 		log:l, fresh:!!(launched && l?.key && l.key!==baseline[i] && (l.time??0)>=launched-2000),
 		...analyzeLog(l?.text??'',query?.mods)
 	})));
+	const recentErrors=$derived(parsed[0]?.notes.filter(n=>n.level==='error'||/API or library mismatch|Plugin or dependency failed|Patch failed/.test(n.title))??[]);
 	const live=$derived(parsed.filter(p=>p.fresh).flatMap(p=>p.notes));
 	const count=$derived(alerts.length+live.length);
 	const danger=$derived([...alerts,...live].some(n=>n.level==='error'));
@@ -70,7 +73,7 @@
 		const current=id, game=slug;
 		untrack(()=>{
 			serial++; busy=false; comparison=null; archived=[]; pending=null; launched=0; logs=[]; query=null; report=null; files=[];
-			failure=''; notice=''; friend=null; code=''; chosen=[]; search=''; good=null;
+			failure=''; notice=''; friend=null;syncConfig=false; code=''; chosen=[]; search=''; good=null;
 			if(!working){open=false;tab='Overview';}
 			if(current!==null && supported) {
 				try { good=JSON.parse(localStorage.getItem('gp-good-'+game+'-'+current)??'null'); } catch {}
@@ -102,7 +105,7 @@
 				invoke<Scan>('diagnostic_scan',{id,slug,full:true,previous:[]})
 			]);
 			if(token!==serial) return false;
-			query=q; files=configs; report=data.report; logs=data.logs;
+			lastScan=Date.now();query=q; files=configs; report=data.report; logs=data.logs;
 			return true;
 		}catch(e){
 			if(token===serial){failure='Scan incomplete • '+reason(e);query=null;report=null;files=[];}
@@ -116,7 +119,7 @@
 		try{
 			const result=await invoke<Scan>('diagnostic_scan',{id,slug,full:false,previous:logs.map(l=>l?.key??'')});
 			if(token!==serial)return;
-			logs=result.logs.map((l,i)=>l?.key && l.key===logs[i]?.key ? logs[i] : l);
+			if(result.logs.every((l,i)=>l?.key===logs[i]?.key && l?.error===logs[i]?.error))return;\n			logs=result.logs.map((l,i)=>l?.key && l.key===logs[i]?.key ? logs[i] : l);
 			if(live.length && !announced){
 				announced=true;
 				pushToast({type:'error',name:'GalePlus • '+live[0].title,message:'Open Diagnostics → Logs for evidence and next steps.'});
@@ -127,7 +130,7 @@
 	function show(page:string){
 		if(!supported)return;
 		tab=page;open=true;limit=80;
-		if(!busy)void rescan();
+		if(!busy && (!query || Date.now()-lastScan>5000))void rescan();
 	}
 	export async function preflight(args?:string){
 		if(!supported){await proceed(args);return;}
@@ -137,7 +140,7 @@
 		if(id!==before)return;
 		pending={id:before,args};notice='';tab='Overview';open=true;
 		const ready=await rescan();
-		if(ready && pending && !(good?.build && report?.build && good.build!==report.build) && !alerts.length && !updates.some(u=>u.mod?.enabled&&!u.ignore)) await launch();
+		if(ready && pending && !live.length && !(good?.build && report?.build && good.build!==report.build) && !recentErrors.length && !alerts.length && !updates.some(u=>u.mod?.enabled&&!u.ignore)) await launch();
 	}
 	async function launch(){
 		const request=pending;
@@ -146,7 +149,10 @@
 		if(id!==request.id || !pending)return;
 		baseline=logs.map(l=>l?.key??'');
 		launched=Date.now();announced=false;pending=null;open=false;
-		archived=[];try{await proceed(request.args,request.id);}catch{launched=0;}
+		archived=[];try{
+			await proceed(request.args,request.id);
+			if(id===request.id){tab='Logs';open=true;}
+		}catch{launched=0;}
 	}
 	async function act(fn:()=>Promise<void>){
 		if(working||busy)return;
@@ -183,6 +189,12 @@
 	}
 	async function edit(path:string){
 		await config.refresh();config.gotoModConfig(path);open=false;
+	}
+	async function installDependency(dependency:string){
+		const mod=await invoke<ModId>('diagnostic_dependency',{id,dependency});
+		if(!await confirm('Save a snapshot and install '+dependency+' with its requirements?'))return;
+		await copy('Snapshot');
+		await api.profile.install.mod(mod);
 	}
 	async function toggle(m:ProfileMod){
 		if(!await confirm((m.enabled?'Disable ':'Enable ')+nameOf(m)+' in this profile?'))return;
@@ -250,6 +262,7 @@
 			<strong>{n.title}</strong>
 			{#if n.count && n.count>1}<b>×{n.count}</b>{/if}
 			{#if n.path}<button onclick={()=>edit(n.path!)}>Edit</button>{/if}
+			{#if n.dependency && writable}<button disabled={working||busy} onclick={()=>act(()=>installDependency(n.dependency!))}>Install requirement</button>{/if}
 			{#if n.mod && writable}<button disabled={working||busy} onclick={()=>act(()=>toggle(n.mod!))}>{n.mod.enabled?'Disable':'Enable'}</button>{/if}
 		</div>
 		<p class="evidence">{n.detail}</p>
@@ -289,7 +302,14 @@
 						{#if good && good.build && report.build && good.build!==report.build}
 							<article class="warn">Game updated since working snapshot (build {good.build}). Retest before replacing it.</article>
 						{/if}
-						{#if !alerts.length}<p>No issues detected by these checks. Dynamic patches and untested game versions may still fail.</p>{/if}
+						{#if !live.length && recentErrors.length}
+							<article class="warn">
+								<strong>Prior BepInEx log · {recentErrors.length} signals</strong>
+								<p>{recentErrors[0].title}. This may predate your current mod selection.</p>
+								<button onclick={()=>tab='Logs'}>Review evidence</button>
+							</article>
+						{/if}
+						{#if !alerts.length}<p>No preflight issues detected by these checks. Dynamic patches and untested game versions may still fail.</p>{/if}
 						{#each alerts.slice(0,10) as note}{@render finding(note)}{/each}
 						{#if alerts.length>10}<button onclick={()=>tab='Conflicts'}>All {alerts.length} issues</button>{/if}
 						{#if live.length}<h3>Latest session</h3>{@render finding(live[0])}{/if}
@@ -315,7 +335,7 @@
 					{#each problems.slice(0,limit) as note}{@render finding(note)}{:else}<p>No findings to display.</p>{/each}
 					{#if problems.length>limit}<button onclick={()=>limit+=80}>Show more</button>{/if}
 				{:else if tab==='Logs'}
-					<div class="line"><p>{launched?'Watching for changes every 4 seconds.':'Latest files on disk. These may belong to earlier sessions.'}</p>
+					<div class="line"><p>{launched?'Monitoring every 4 seconds. You can close this window.':'Latest files on disk. These may belong to earlier sessions.'}</p>
 						<button onclick={()=>api.profile.openGameLog()}>Open BepInEx log</button>
 					</div>
 					{#if parsed[0]?.gameVersion}<p>Reported game version {parsed[0].gameVersion}</p>{/if}

@@ -10,6 +10,8 @@ class Inspect {
     static Dictionary<string, TypeDefinition> types;
     static DefaultAssemblyResolver resolver = new DefaultAssemblyResolver();
     static HashSet<string> methods;
+    static HashSet<string> namedMethods;
+    static HashSet<string> flaggedTargets = new HashSet<string>();
     static HashSet<string> fields;
     static List<object> notes = new List<object>();
     static Dictionary<string,List<string>> patches = new Dictionary<string,List<string>>();
@@ -62,12 +64,21 @@ class Inspect {
     }
     static void RecordPatch(IEnumerable<CustomAttribute> attrs,string file) {
         string target=null,method=null;
+        bool gameTarget=false;
         foreach(var a in attrs) foreach(var arg in a.ConstructorArguments) {
-            if(target==null && arg.Value is TypeReference) target=((TypeReference)arg.Value).FullName;
+            if(target==null && arg.Value is TypeReference) {
+                var type=(TypeReference)arg.Value;
+                target=type.FullName;
+                gameTarget=type.Scope!=null && type.Scope.Name=="Assembly-CSharp";
+            }
             if(method==null && arg.Value is string) method=(string)arg.Value;
         }
         if(target==null || method==null) return;
         string key=target+"."+method;
+        if(gameTarget && types!=null && !namedMethods.Contains(key) && !namedMethods.Contains(target+".get_"+method)
+            && !namedMethods.Contains(target+".set_"+method) && flaggedTargets.Add(file+"|"+key)) {
+            Note("warn","Patch target not found • "+file,key+" is absent from the installed game API. Check for an updated mod. Inherited methods may still resolve.");
+        }
         if(!patches.ContainsKey(key)) patches[key]=new List<string>();
         if(!patches[key].Contains(file)) patches[key].Add(file);
     }
@@ -101,6 +112,7 @@ class Inspect {
             try {
                 using(var game=ModuleDefinition.ReadModule(args[0])) {
                     var table=game.GetTypes().ToArray();
+                    namedMethods=new HashSet<string>(table.SelectMany(t=>t.Methods).Select(m=>m.DeclaringType.FullName+"."+m.Name));
                     methods=new HashSet<string>(table.SelectMany(t=>t.Methods).Select(m=>m.FullName));
                     fields=new HashSet<string>(table.SelectMany(t=>t.Fields).Select(f=>f.FullName));
                     types=table.ToDictionary(t=>t.FullName);

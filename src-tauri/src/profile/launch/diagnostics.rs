@@ -231,3 +231,14 @@ pub fn diagnostic_previous(app: AppHandle,id:i64) -> crate::util::cmd::Result<Ve
     let f=File::open(path).map_err(eyre::Report::from)?;
     Ok(serde_json::from_reader(f.take(12_000_000)).map_err(eyre::Report::from)?)
 }
+
+#[tauri::command]
+pub fn diagnostic_dependency(app: AppHandle, id: i64, dependency: crate::thunderstore::VersionIdent) -> crate::util::cmd::Result<crate::thunderstore::ModId> {
+    let manager=app.lock_manager();
+    let p=manager.active_profile();
+    let store=app.lock_thunderstore();
+    eyre::ensure!(p.id==id && !p.mods.iter().any(|m|m.full_name().as_ref()==dependency.full_name()),"Profile changed or dependency already present");
+    let parent=p.mods.iter().find(|m|m.enabled && m.direct_dependencies(&store).is_some_and(|deps|deps.contains(&dependency)))
+        .ok_or_else(||eyre::eyre!("Requirement no longer present"))?;
+    Ok(store.find_ident(&dependency,crate::thunderstore::FromBackend::Prefer(parent.backend()))?.into())
+}

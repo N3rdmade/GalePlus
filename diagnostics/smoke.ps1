@@ -35,4 +35,5 @@ foreach ($dir in 'old','new') {
         if (!($report.notes.title -match $expected)) { throw "Missing $expected" }
     }
     if ([bool]($report.notes.title -match 'Game API mismatch') -ne ($dir -eq 'new')) { throw 'Wrong game compatibility finding' }
+    if ([bool]($report.notes.title -match "Patch target not found") -ne ($dir -eq "old")) { throw "Wrong Harmony target finding" }
 }
