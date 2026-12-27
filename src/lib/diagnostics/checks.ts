@@ -133,7 +133,11 @@ export function analyzeLog(text: string, mods: ProfileMod[] = []) {
 	const patches=new Set<string>();
 	let gameVersion='', observerStatus='';
 	const lines=text.split(/\r?\n/);
-	const names=mods.filter(m=>m.enabled && m.data.name.length>=4);
+	const names=new Map<string,ProfileMod|null>();
+	for(const m of mods.filter(m=>m.enabled && m.data.name.length>=4)){
+		const name=m.data.name.toLowerCase();
+		names.set(name,names.has(name)?null:m);
+	}
 	for(let i=0;i<lines.length;i++) {
 		const line=lines[i].trim().slice(0,1400);
 		const marker=line.match(/\bGP_(GAME|PATCH|COMPLETE|FAILED) (.*)/);
@@ -163,14 +167,25 @@ export function analyzeLog(text: string, mods: ProfileMod[] = []) {
 		const key=line.replace(/0x[\da-f]+/gi,'0x…').replace(/^\[\d+:\d+:[\d.]+\]\s*/,'');
 		const prior=notes.get(key);
 		if(prior){prior.count=(prior.count??1)+1;continue;}
-		if(notes.size>=150 && reason!=='Fatal error signal') continue;
+		if(notes.size>=150) {
+			if(reason!=='Fatal error signal')continue;
+			const replace=[...notes].find(([,n])=>n.level!=='error');
+			if(!replace)continue;
+			notes.delete(replace[0]);
+		}
 		const trace=[line];
 		for(let j=i+1;j<Math.min(i+9,lines.length);j++){
 			if(!/^\s*(at |--->|Caused by|Stack trace|\(wrapper|[A-Za-z_]\w*\.)/i.test(lines[j])) break;
 			trace.push(lines[j].slice(0,500));
 		}
 		const evidence=trace.join('\n');
-		const mod=names.find(m=>evidence.toLowerCase().includes(m.data.name.toLowerCase()));
+		// Match a complete logger or namespace token. Never blame 'Example' for 'ExamplePlus'.
+		const mentions=new Set<ProfileMod>();
+		for(const token of evidence.toLowerCase().match(/[a-z0-9_]+/g)??[]){
+			const m=names.get(token);
+			if(m)mentions.add(m);
+		}
+		const mod=mentions.size===1?[...mentions][0]:undefined;
 		notes.set(key,{level:reason==='Fatal error signal'?'error':'warn',title:reason+(mod?' • mentions '+nameOf(mod):''),detail:action+'\n'+evidence,count:1,mod});
 	}
 	return {loaded,patches:[...patches],gameVersion,observerStatus,notes:[...notes.values()].sort((a,b)=>Number(b.level==='error')-Number(a.level==='error')||(b.count??0)-(a.count??0))};

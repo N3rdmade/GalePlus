@@ -53,3 +53,12 @@ test('snapshot differences show added, removed and edited keys',()=>{
 	assert.equal(diff.length,3);
 	assert.deepEqual(diff[0],{label:'Example.cfg / Values / size',before:'1',after:'2'});
 });
+test('avoid partial or ambiguous attribution in 500-mod log storms',()=>{
+	const mods=Array.from({length:500},(_,n)=>mod('Plugin'+n));
+	const result=analyzeLog('[Error  : Plugin493] MissingMethodException: Inventory.Add(Item)\n'.repeat(8000),mods);
+	assert.equal(result.notes.length,1);
+	assert.equal(result.notes[0].mod.data.name,'Plugin493');
+	assert.equal(result.notes[0].count,8000);
+	assert.equal(analyzeLog('[Error : Plugin4] Plugin493 failed',mods).notes[0].mod,undefined);
+	assert.equal(analyzeLog('[Error : Plugin4Plus] Failed',mods).notes[0].mod,undefined);
+});
