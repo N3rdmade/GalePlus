@@ -105,13 +105,7 @@ pub async fn diagnostic_scan(app: AppHandle, id: i64, slug: String, full: bool, 
     let peak = slug == "peak";
     let dir = if full { super::locate_game_dir(game,&app.lock_prefs()).ok() } else {None};
     tokio::task::spawn_blocking(move || {
-        let log = root.join("BepInEx/LogOutput.log");
-        let alt = root.join("BepInEx/LogOutput.txt");
-        let bep = if stamp(&alt)>stamp(&log) {alt} else {log};
-        let player = dirs_next::data_local_dir().and_then(|p|p.parent().map(|p|p.join("LocalLow")))
-            .map(|p|p.join(if peak {"LandCrab/PEAK"} else {"ZeekerssRBLX/Lethal Company"}).join("Player.log"));
-        let last = |i:usize| previous.get(i).map(String::as_str).unwrap_or("");
-        let logs = [log_tail(&bep,last(0)),player.as_ref().map(|p|log_tail(p,last(1))).unwrap_or_default()];
+        let logs = read_logs(&root,peak,&previous);
         let report = full.then(||files_report(root,dir,peak));
         json!({"logs":logs,"report":report})
     }).await.map_err(|e|e.to_string())
@@ -190,4 +184,50 @@ pub fn diagnostic_observer(app: AppHandle, id: i64, enable: bool) -> crate::util
         fs::remove_file(target).context("Close the game before removing the observer")?;
     }
     Ok(())
+}
+
+// Keep the previous launch outside the mod profile so it never enters a shared profile code.
+fn history_dir(id: i64) -> PathBuf {
+    crate::util::path::default_app_data_dir().join("diagnostics").join(id.to_string())
+}
+
+fn player_dir(peak: bool) -> &'static str {
+    if peak { "LandCrab/PEAK" } else { "ZeekerssRBLX/Lethal Company" }
+}
+
+fn read_logs(root: &Path, peak: bool, previous: &[String]) -> Vec<Value> {
+    let log = root.join("BepInEx/LogOutput.log");
+    let alt = root.join("BepInEx/LogOutput.txt");
+    let bep = if stamp(&alt)>stamp(&log) {alt} else {log};
+    let player = dirs_next::data_local_dir().and_then(|p|p.parent().map(|p|p.join("LocalLow")))
+        .map(|p|p.join(player_dir(peak)).join("Player.log"));
+    let last = |i:usize| previous.get(i).map(String::as_str).unwrap_or("");
+    let crashes = std::env::temp_dir().join(player_dir(peak)).join("Crashes");
+    let newest = fs::read_dir(crashes).ok().into_iter().flatten().flatten()
+        .filter(|e|e.file_type().is_ok_and(|t|t.is_dir()))
+        .map(|e|e.path().join("error.log")).filter_map(|p|Some((stamp(&p)?,p))).max();
+    vec![log_tail(&bep,last(0)),player.as_ref().map(|p|log_tail(p,last(1))).unwrap_or_default(),
+         newest.map(|(_,p)|log_tail(&p,last(2))).unwrap_or_default()]
+}
+
+pub(super) fn archive(p: &super::super::Profile) -> eyre::Result<()> {
+    let slug=p.game.slug.as_ref();
+    if !matches!(slug,"peak"|"lethal-company") {return Ok(())}
+    let logs=read_logs(&p.path,slug=="peak",&[]);
+    if logs.iter().all(|l|l["text"].is_null()) {return Ok(())}
+    let dir=history_dir(p.id);
+    fs::create_dir_all(&dir)?;
+    let mut tmp=tempfile::NamedTempFile::new_in(&dir)?;
+    serde_json::to_writer(&mut tmp,&logs)?;
+    tmp.persist(dir.join("previous.json"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn diagnostic_previous(app: AppHandle,id:i64) -> crate::util::cmd::Result<Vec<Value>> {
+    eyre::ensure!(app.lock_manager().active_profile().id==id,"Profile changed");
+    let path=history_dir(id).join("previous.json");
+    if !path.is_file() {return Ok(Vec::new())}
+    let f=File::open(path).map_err(eyre::Report::from)?;
+    Ok(serde_json::from_reader(f.take(12_000_000)).map_err(eyre::Report::from)?)
 }

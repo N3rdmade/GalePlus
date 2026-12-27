@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {health, settings, compare, analyzeLog, testGroup} from '../src/lib/diagnostics/checks.ts';
+import {health, settings, configDiff, compare, analyzeLog, testGroup} from '../src/lib/diagnostics/checks.ts';
 const mod = (name,dependencies=[],enabled=true) => ({enabled,data:{author:'A',name,uuid:name,dependencies,version:'1.2.0'}});
 const run = (mods,extra={}) => health({mods,totalModCount:mods.length,unknownMods:[],updates:[],...extra},{core:true,api:true,located:true,duplicates:[],meta:{apiChecked:true}});
 test('missing, disabled, older and unresolved dependency states',()=>{
@@ -46,4 +46,10 @@ test('runtime observer records patch priorities without labelling a conflict',()
 	assert.equal(r.gameVersion,'1.0');
 	assert.equal(r.patches.length,1);
 	assert.equal(r.notes.length,0);
+});
+test('snapshot differences show added, removed and edited keys',()=>{
+	const files=keys=>[{type:'ok',relativePath:'Example.cfg',sections:[{name:'Values',entries:Object.entries(keys).map(([name,content])=>({name,value:{type:'string',content}}))}]}];
+	const diff=configDiff(files({size:'1',old:'y',token:'private'}),files({size:'2',added:'test'}),'peak');
+	assert.equal(diff.length,3);
+	assert.deepEqual(diff[0],{label:'Example.cfg / Values / size',before:'1',after:'2'});
 });

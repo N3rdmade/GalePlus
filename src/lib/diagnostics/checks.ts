@@ -199,3 +199,12 @@ export function testGroup(mods: ProfileMod[], candidates: string[]) {
 	}
 	return active.filter(m=>disabled.has(keyOf(m))).map(m=>m.data.uuid);
 }
+
+export function configDiff(before:ConfigFile[], after:ConfigFile[], slug:string) {
+	const values=(files:ConfigFile[])=>new Map(settings(files,slug).rows.map(row=>[
+		[row.file.relativePath,row.section.name,row.entry.name].join(' / '),row.value
+	]));
+	const a=values(before), b=values(after);
+	return [...new Set([...a.keys(),...b.keys()])].filter(k=>a.get(k)!==b.get(k))
+		.map(label=>({label, before:a.get(label)??'—', after:b.get(label)??'—'}));
+}

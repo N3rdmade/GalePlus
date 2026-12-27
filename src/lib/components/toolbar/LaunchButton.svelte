@@ -107,12 +107,13 @@
 		return startGame(args);
 	}
 
-	async function startGame(args?: string) {
+	async function startGame(args?: string, checkedProfile?: number) {
 		launchDialogOpen = true;
 		try {
-			await api.profile.launch.launchGame(mode.current === 'vanilla', args);
+			await api.profile.launch.launchGame(mode.current === 'vanilla', args, checkedProfile);
 		} catch {
 			launchDialogOpen = false;
+			if (checkedProfile !== undefined) throw Error("Launch failed");
 		}
 	}
 

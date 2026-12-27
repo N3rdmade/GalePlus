@@ -110,3 +110,15 @@ pub fn delete_config_file(file: &Path, app: AppHandle) -> Result<()> {
 
     Ok(())
 }
+
+#[command]
+pub fn diagnostic_config(app: AppHandle, source: i64) -> Result<Vec<frontend::File>> {
+    let mut manager = app.lock_manager();
+    let (game, p) = manager.profile_by_id(source)?;
+    if game.slug != manager.active_game.slug || p.missing || !p.name.starts_with("GP Snapshot ") {
+        return Err(eyre!("Select a snapshot for the current game").into());
+    }
+    let (_, snapshot) = manager.profile_by_id_mut(source)?;
+    snapshot.refresh_config();
+    Ok(snapshot.config_cache.to_frontend())
+}

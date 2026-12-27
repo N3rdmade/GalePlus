@@ -8,17 +8,24 @@ use crate::{
 };
 
 #[command]
-pub async fn launch_game(app: AppHandle, vanilla: bool, args: Option<String>) -> Result<()> {
+pub async fn launch_game(app: AppHandle, vanilla: bool, args: Option<String>, checked_profile: Option<i64>) -> Result<()> {
     if !vanilla {
         server::ensure_active_profile_unlocked(&app)?;
     }
 
-    if app.lock_prefs().pull_before_launch {
+    if checked_profile.is_none() && app.lock_prefs().pull_before_launch {
         sync::pull_profile(false, &app).await?;
     }
 
     let prefs = app.lock_prefs();
     let manager = app.lock_manager();
+
+    if let Some(id) = checked_profile && manager.active_profile().id != id {
+        return Err(eyre::eyre!("Profile changed since the preflight check").into());
+    }
+    if !vanilla && let Err(err) = super::diagnostics::archive(manager.active_profile()) {
+        tracing::warn!("Unable to archive previous logs: {err}");
+    }
 
     manager
         .active_game()

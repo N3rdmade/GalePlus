@@ -156,6 +156,8 @@ pub fn run() {
             profile::commands::get_hidden_mods,
             profile::launch::diagnostics::diagnostic_scan,
             profile::launch::diagnostics::compare_code,
+            profile::launch::diagnostics::diagnostic_previous,
+            config::commands::diagnostic_config,
             profile::launch::diagnostics::diagnostic_observer,
             profile::launch::diagnostics::diagnostic_copy,
             profile::launch::diagnostics::diagnostic_trial,

@@ -12,10 +12,10 @@
 	import { pushToast } from '$lib/toast';
 	import { ImportConfigOption, type FetchEvent, type LegacyImportData, type ConfigEntryId,
 		type ProfileQuery, type ProfileMod, type ConfigFile } from '$lib/types';
-	import { analyzeLog, compare, health, nameOf, settings, testGroup,
+	import { analyzeLog, compare, configDiff, health, nameOf, settings, testGroup,
 		type Finding, type LogData, type Report, type Scan } from './checks';
 
-	let { proceed }: { proceed: (args?:string)=>Promise<void> } = $props();
+	let { proceed }: { proceed: (args?:string, checkedProfile?:number)=>Promise<void> } = $props();
 	const slug=$derived(games.active?.slug ?? '');
 	const supported=$derived(slug==='lethal-company' || slug==='peak');
 	const id=$derived(profiles.activeId);
@@ -26,6 +26,9 @@
 	let failure=$state(''), notice=$state(''), search=$state(''), changed=$state(false);
 	let query=$state.raw<ProfileQuery|null>(null), report=$state.raw<Report|null>(null);
 	let files=$state.raw<ConfigFile[]>([]);
+	let archived=$state.raw<(LogData|null)[]>([]);
+	let comparison=$state.raw<ReturnType<typeof configDiff>|null>(null);
+	const sources=['BepInEx (profile)','Unity Player.log (game-wide)','Unity crash report (game-wide)'];
 	let logs=$state.raw<(LogData|null)[]>([]);
 	let launched=$state(0), baseline=$state<string[]>([]);
 	let code=$state(''), comparedCode=$state(''), friend=$state.raw<LegacyImportData['manifest']|null>(null);
@@ -45,7 +48,7 @@
 	const diffs=$derived(friend && query ? compare(query.mods,friend) : []);
 	const snapshots=$derived(profiles.list.filter(p=>p.name.startsWith('GP Snapshot ')&&!p.missing).sort((a,b)=>b.id-a.id));
 	const parsed=$derived(logs.map((l,i)=>({
-		source:i?'Unity Player.log (game-wide)':'BepInEx (profile)',
+		source:sources[i],
 		log:l, fresh:!!(launched && l?.key && l.key!==baseline[i] && (l.time??0)>=launched-2000),
 		...analyzeLog(l?.text??'',query?.mods)
 	})));
@@ -66,7 +69,7 @@
 	$effect(()=>{
 		const current=id, game=slug;
 		untrack(()=>{
-			serial++; busy=false; pending=null; launched=0; logs=[]; query=null; report=null; files=[];
+			serial++; busy=false; comparison=null; archived=[]; pending=null; launched=0; logs=[]; query=null; report=null; files=[];
 			failure=''; notice=''; friend=null; code=''; chosen=[]; search=''; good=null;
 			if(!working){open=false;tab='Overview';}
 			if(current!==null && supported) {
@@ -129,9 +132,12 @@
 	export async function preflight(args?:string){
 		if(!supported){await proceed(args);return;}
 		if(id===null || profiles.active?.missing)return;
-		pending={id,args};notice='';tab='Overview';open=true;
+		const before=id;
+		if(profiles.active?.sync && (await api.prefs.get()).pullBeforeLaunch) await api.profile.sync.pull();
+		if(id!==before)return;
+		pending={id:before,args};notice='';tab='Overview';open=true;
 		const ready=await rescan();
-		if(ready && pending && !alerts.length && !updates.some(u=>u.mod?.enabled&&!u.ignore)) await launch();
+		if(ready && pending && !(good?.build && report?.build && good.build!==report.build) && !alerts.length && !updates.some(u=>u.mod?.enabled&&!u.ignore)) await launch();
 	}
 	async function launch(){
 		const request=pending;
@@ -140,7 +146,7 @@
 		if(id!==request.id || !pending)return;
 		baseline=logs.map(l=>l?.key??'');
 		launched=Date.now();announced=false;pending=null;open=false;
-		try{await proceed(request.args);}catch{launched=0;}
+		archived=[];try{await proceed(request.args,request.id);}catch{launched=0;}
 	}
 	async function act(fn:()=>Promise<void>){
 		if(working||busy)return;
@@ -163,6 +169,10 @@
 		good={build:report?.build??null,mods:inventory,snapshot};
 		localStorage.setItem(key,JSON.stringify(good));
 		notice='Saved working profile and game build.';
+	}
+	async function compareSettings(source:number){
+		const original=await invoke<ConfigFile[]>('diagnostic_config',{source});
+		comparison=configDiff(original,files,slug);
 	}
 	async function reset(row:ConfigEntryId){
 		if(!await confirm('Create a snapshot and reset '+row.entry.name+' to its default?'))return;
@@ -317,6 +327,16 @@
 							{#each p.notes as note}{@render finding(note)}{/each}
 						{/if}
 					{/each}
+					<button disabled={busy||working} onclick={()=>act(async()=>{
+						archived=await invoke<(LogData|null)[]>('diagnostic_previous',{id});
+						if(!archived.length)notice='No archived logs yet.';
+					})}>Review previous launch</button>
+					{#each archived as past,i}
+						{#if past?.text}
+							<h3>Archived {sources[i]} · {new Date(past.time??0).toLocaleString()}</h3>
+							{#each analyzeLog(past.text).notes as n}{@render finding(n)}{:else}<p>No signals in this excerpt.</p>{/each}
+						{/if}
+					{/each}
 					<p>Mentions in a stack trace are clues. An exception alone does not establish a crash.</p>
 				{:else if tab==='Load order'}
 					<h3>Runtime Harmony inspection</h3>
@@ -385,9 +405,17 @@
 						<h3>Changes since working build {good.build??'unknown'}</h3>
 						{#each delta as d}<div>{d}</div>{:else}<p>No package changes.</p>{/each}
 					{/if}
+					{#if comparison}
+						<h3>Configuration differences · {comparison.length}</h3>
+						<table><thead><tr><th>Setting</th><th>Snapshot</th><th>Active</th></tr></thead>
+							<tbody>{#each comparison as d}<tr><td>{d.label}</td><td>{d.before}</td><td>{d.after}</td></tr>{/each}</tbody>
+						</table>
+						<button onclick={()=>comparison=null}>Dismiss comparison</button>
+					{/if}
 					{#each snapshots as p}
 						<article class="info"><div class="line"><strong>{p.name} {good?.snapshot===p.id?'· Working':''}</strong>
-							<span>{p.modCount} mods</span><button disabled={!writable||working||busy} onclick={()=>act(async()=>{await copy('Restored',p.id);notice='Restored into a new profile.';})}>Restore copy</button>
+							<span>{p.modCount} mods</span>
+							<button disabled={busy||working} onclick={()=>act(()=>compareSettings(p.id))}>Compare config</button><button disabled={!writable||working||busy} onclick={()=>act(async()=>{await copy('Restored',p.id);notice='Restored into a new profile.';})}>Restore copy</button>
 						</div></article>
 					{/each}
 				{:else}
