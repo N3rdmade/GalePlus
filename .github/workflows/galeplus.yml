@@ -25,6 +25,7 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
+      - run: dotnet build diagnostics/observer -c Release -o observer-out
       - run: node --test diagnostics/checks.test.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm locale:compile

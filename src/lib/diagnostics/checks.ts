@@ -13,6 +13,8 @@ export interface Report {
 	located: boolean;
 	api: boolean;
 	core: boolean;
+	observer: boolean;
+	bundled: boolean;
 	count: number;
 	unreadable: number;
 	duplicates: string[][];
@@ -125,10 +127,20 @@ export function settings(files: ConfigFile[], slug: string) {
 export function analyzeLog(text: string, mods: ProfileMod[] = []) {
 	const notes=new Map<string, Finding>();
 	const loaded:string[]=[];
+	const patches=new Set<string>();
+	let gameVersion='', observerStatus='';
 	const lines=text.split(/\r?\n/);
 	const names=mods.filter(m=>m.enabled && m.data.name.length>=4);
 	for(let i=0;i<lines.length;i++) {
 		const line=lines[i].trim().slice(0,1400);
+		const marker=line.match(/\bGP_(GAME|PATCH|COMPLETE|FAILED) (.*)/);
+		if(marker) {
+			if(marker[1]==='GAME') gameVersion=marker[2];
+			if(marker[1]==='PATCH') patches.add(marker[2]);
+			if(marker[1]==='COMPLETE') observerStatus='Observed '+marker[2]+' shared patch records (250 max).';
+			if(marker[1]==='FAILED') observerStatus='Observer error • '+marker[2];
+			continue;
+		}
 		const load=line.match(/\bLoading \[([^\]]+)\]/i);
 		if(load) loaded.push(load[1]);
 		let reason='', action='';
@@ -158,7 +170,7 @@ export function analyzeLog(text: string, mods: ProfileMod[] = []) {
 		const mod=names.find(m=>evidence.toLowerCase().includes(m.data.name.toLowerCase()));
 		notes.set(key,{level:reason==='Fatal error signal'?'error':'warn',title:reason+(mod?' • mentions '+nameOf(mod):''),detail:action+'\n'+evidence,count:1,mod});
 	}
-	return {loaded,notes:[...notes.values()].sort((a,b)=>Number(b.level==='error')-Number(a.level==='error')||(b.count??0)-(a.count??0))};
+	return {loaded,patches:[...patches],gameVersion,observerStatus,notes:[...notes.values()].sort((a,b)=>Number(b.level==='error')-Number(a.level==='error')||(b.count??0)-(a.count??0))};
 }
 
 export function compare(mods: ProfileMod[], manifest: LegacyImportData['manifest']) {

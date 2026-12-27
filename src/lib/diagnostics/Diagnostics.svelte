@@ -308,6 +308,7 @@
 					<div class="line"><p>{launched?'Watching for changes every 4 seconds.':'Latest files on disk. These may belong to earlier sessions.'}</p>
 						<button onclick={()=>api.profile.openGameLog()}>Open BepInEx log</button>
 					</div>
+					{#if parsed[0]?.gameVersion}<p>Reported game version {parsed[0].gameVersion}</p>{/if}
 					{#each parsed as p}
 						<h3>{p.source} · {p.fresh?'Current launch':p.log?'Previous / unverified':'No file'}</h3>
 						{#if p.log}
@@ -318,6 +319,18 @@
 					{/each}
 					<p>Mentions in a stack trace are clues. An exception alone does not establish a crash.</p>
 				{:else if tab==='Load order'}
+					<h3>Runtime Harmony inspection</h3>
+					<p>Optional BepInEx plugin for this profile. It records shared targets, owners and priorities at 12 and 60 seconds. Close the game before changing it.</p>
+					{#if report?.bundled}
+						<button disabled={!writable || busy || working} onclick={()=>act(async()=>{
+							await invoke('diagnostic_observer',{id,enable:!report?.observer});
+							notice='Observer setting changed for your next modded launch.';
+						})}>{report.observer?'Remove observer':'Install observer'}</button>
+					{:else}<p>This build has no bundled observer.</p>{/if}
+					<p>{parsed[0]?.observerStatus || 'No report in the current log.'}</p>
+					{#each parsed[0]?.patches??[] as patch}
+						<article class="info">{patch}</article>
+					{/each}
 					<h3>Observed BepInEx loading sequence</h3>
 					{#each parsed[0]?.loaded??[] as item,i}<div>{i+1}. {item}</div>{:else}<p>No loader entries in the available log.</p>{/each}
 					<h3>Recommended dependency order</h3>

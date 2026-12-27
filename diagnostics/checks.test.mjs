@@ -41,3 +41,9 @@ test('multiplayer differences include state, version and local extras',()=>{
 test('test isolation follows transitive dependants',()=>{
 	assert.deepEqual(testGroup([mod('A'),mod('B',['A-A-1.0.0']),mod('C',['A-B-1.0.0']),mod('D')],['A','D']),['A','B','C']);
 });
+test('runtime observer records patch priorities without labelling a conflict',()=>{
+	const r=analyzeLog('GP_GAME 1.0\nGP_PATCH Player.Jump | A [prefix 400], B [postfix 200]\nGP_COMPLETE 1');
+	assert.equal(r.gameVersion,'1.0');
+	assert.equal(r.patches.length,1);
+	assert.equal(r.notes.length,0);
+});

@@ -88,6 +88,7 @@ fn files_report(root: PathBuf, dir: Option<PathBuf>, peak: bool) -> Value {
     let meta = inspect(&root,&api,&files).unwrap_or_else(|e|json!({"error":e}));
     json!({"build":build,"located":dir.is_some(),"api":api.is_file(),"count":files.len(),
            "core":base.join("core/BepInEx.dll").is_file(),"duplicates":duplicates,
+           "observer":root.join(OBSERVER_FILE).is_file(),"bundled":!OBSERVER.is_empty(),
            "unreadable":unreadable,"meta":meta})
 }
 
@@ -162,5 +163,31 @@ pub async fn diagnostic_trial(app: AppHandle, id: i64, disabled: Vec<uuid::Uuid>
         }
     }
     p.save(&app,true)?;
+    Ok(())
+}
+
+const OBSERVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/observer.bin"));
+const OBSERVER_FILE: &str = "BepInEx/plugins/GalePlus.Observer.dll";
+
+#[tauri::command]
+pub fn diagnostic_observer(app: AppHandle, id: i64, enable: bool) -> crate::util::cmd::Result<()> {
+    use eyre::{ensure,Context};
+    super::super::server::ensure_active_profile_unlocked(&app)?;
+    let manager=app.lock_manager();
+    let p=manager.active_profile();
+    ensure!(!OBSERVER.is_empty() && p.id==id && !p.missing && p.sync.is_none() &&
+        matches!(p.game.slug.as_ref(),"peak"|"lethal-company"),"Observer unavailable");
+    let target=p.path.join(OBSERVER_FILE);
+    let dir=target.parent().unwrap();
+    fs::create_dir_all(dir).context("Unable to open plugins folder")?;
+    ensure!(dir.canonicalize().context("Unable to resolve plugins")?.starts_with(p.path.canonicalize().context("Unable to resolve profile")?), "Unexpected plugins directory");
+    if enable {
+        let mut tmp=tempfile::NamedTempFile::new_in(dir).context("Unable to create observer")?;
+        tmp.write_all(OBSERVER).context("Unable to save observer")?;
+        tmp.persist_noclobber(target).context("Observer file already exists or cannot be installed")?;
+    } else {
+        ensure!(fs::read(&target).context("Unable to check observer")? == OBSERVER,"File differs from this build. Check the plugins folder manually.");
+        fs::remove_file(target).context("Close the game before removing the observer")?;
+    }
     Ok(())
 }
