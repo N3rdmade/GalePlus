@@ -1,0 +1,125 @@
+// Fixed roots only. The webview never supplies a filesystem path or command.
+use crate::state::ManagerExt;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+use tauri::AppHandle;
+use walkdir::WalkDir;
+
+fn stamp(path: &Path) -> Option<(u64,u64)> {
+    let m = path.metadata().ok()?;
+    if !m.is_file() { return None; }
+    Some((m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,m.len()))
+}
+
+fn log_tail(path: &Path, previous: &str) -> Value {
+    let Some((time,size)) = stamp(path) else { return Value::Null };
+    let key = format!("{time}-{size}");
+    if previous == key { return json!({"key":key,"time":time}); }
+    let offset = size.saturating_sub(524288);
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = File::open(path)?;
+        f.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        f.take(524288).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    match read() {
+        Ok(bytes) => json!({"time":time,"key":key,"text":String::from_utf8_lossy(&bytes),"truncated":offset>0}),
+        Err(_) => json!({"time":time,"error":true})
+    }
+}
+
+fn inspect(root: &Path, game: &Path, files: &[String]) -> Result<Value,String> {
+    let exe = std::env::current_exe().map_err(|e|e.to_string())?.with_file_name("GalePlus.Inspect.exe");
+    if !exe.is_file() { return Err("Inspector missing. Extract the complete Windows beta archive.".into()); }
+    let mut list = tempfile::NamedTempFile::new().map_err(|e|e.to_string())?;
+    for name in files {
+        writeln!(list,"{name}").map_err(|e|e.to_string())?;
+    }
+    let mut cmd = std::process::Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.arg(game).arg(list.path()).arg(root).output().map_err(|e|e.to_string())?;
+    if !out.status.success() { return Err("Metadata inspector failed. Check the included Mono.Cecil.dll.".into()); }
+    serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())
+}
+
+fn files_report(root: PathBuf, dir: Option<PathBuf>, peak: bool) -> Value {
+    let base = root.join("BepInEx");
+    let mut names = BTreeMap::<String, Vec<String>>::new();
+    let mut files = Vec::new();
+    let mut unreadable = 0usize;
+    for folder in ["plugins","patchers"] {
+        let path = base.join(folder);
+        if !path.exists() { continue; }
+        for entry in WalkDir::new(path).follow_root_links(false).max_depth(32) {
+            let Ok(entry) = entry else { unreadable+=1; continue };
+            if !entry.file_type().is_file() { continue; }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if !name.ends_with(".dll") { continue; }
+            let Ok(relative) = entry.path().strip_prefix(&root) else {continue};
+            let file = relative.to_string_lossy().to_string();
+            if file.contains(['\n','\r']) {unreadable+=1; continue;}
+            names.entry(name).or_default().push(file.clone());
+            files.push(file);
+        }
+    }
+    let duplicates: Vec<_> = names.into_values().filter(|v|v.len()>1).collect();
+    let mut build = None;
+    let mut api = PathBuf::new();
+    if let Some(dir) = &dir {
+        let (data,manifest) = if peak {("PEAK_Data","appmanifest_3527290.acf")} else {("Lethal Company_Data","appmanifest_1966720.acf")};
+        api = dir.join(data).join("Managed/Assembly-CSharp.dll");
+        if let Some(parent) = dir.parent().and_then(Path::parent)
+            && let Ok(text) = fs::read_to_string(parent.join(manifest)) {
+            build = text.lines().find(|l|l.trim_start().starts_with("\"buildid\""))
+                .and_then(|l|l.split('"').nth(3)).map(str::to_owned);
+        }
+    }
+    let meta = inspect(&root,&api,&files).unwrap_or_else(|e|json!({"error":e}));
+    json!({"build":build,"located":dir.is_some(),"api":api.is_file(),"count":files.len(),
+           "core":base.join("core/BepInEx.dll").is_file(),"duplicates":duplicates,
+           "unreadable":unreadable,"meta":meta})
+}
+
+#[tauri::command]
+pub async fn diagnostic_scan(app: AppHandle, id: i64, slug: String, full: bool, previous: Vec<String>) -> Result<Value,String> {
+    let (root,game) = {
+        let manager = app.lock_manager();
+        let p = manager.active_profile();
+        if p.id != id || p.game.slug.to_string() != slug || !matches!(slug.as_str(),"lethal-company"|"peak") {
+            return Err("Profile changed".into());
+        }
+        (p.path.clone(),p.game)
+    };
+    let peak = slug == "peak";
+    let dir = if full { super::locate_game_dir(game,&app.lock_prefs()).ok() } else {None};
+    tokio::task::spawn_blocking(move || {
+        let log = root.join("BepInEx/LogOutput.log");
+        let alt = root.join("BepInEx/LogOutput.txt");
+        let bep = if stamp(&alt)>stamp(&log) {alt} else {log};
+        let player = dirs_next::data_local_dir().and_then(|p|p.parent().map(|p|p.join("LocalLow")))
+            .map(|p|p.join(if peak {"LandCrab/PEAK"} else {"ZeekerssRBLX/Lethal Company"}).join("Player.log"));
+        let last = |i:usize| previous.get(i).map(String::as_str).unwrap_or("");
+        let logs = [log_tail(&bep,last(0)),player.as_ref().map(|p|log_tail(p,last(1))).unwrap_or_default()];
+        let report = full.then(||files_report(root,dir,peak));
+        json!({"logs":logs,"report":report})
+    }).await.map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+pub async fn compare_code(app: AppHandle, key: String) -> crate::util::cmd::Result<super::super::export::ProfileManifest> {
+    let key = uuid::Uuid::parse_str(&key).map_err(|_|eyre::eyre!("Invalid profile code"))?;
+    let data = super::super::import::read_code(key,&app).await?;
+    if data.delete_after_import { let _ = fs::remove_dir_all(data.path); }
+    Ok(data.manifest)
+}

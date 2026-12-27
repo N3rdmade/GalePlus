@@ -28,10 +28,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm locale:compile
       - run: pnpm check
+      - run: ./diagnostics/build.ps1
       - run: pnpm tauri build --no-bundle
       - run: Copy-Item src-tauri/target/release/gale.exe GalePlus.exe
       - uses: actions/upload-artifact@v4
         with:
           name: GalePlus-Windows-x64
-          path: GalePlus.exe
+          path: |
+            GalePlus.exe
+            GalePlus.Inspect.exe
+            Mono.Cecil.dll
+            LICENSE*
           if-no-files-found: error

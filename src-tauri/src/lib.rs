@@ -154,6 +154,8 @@ pub fn run() {
             profile::commands::forget_profile,
             profile::commands::toggle_hidden_mod,
             profile::commands::get_hidden_mods,
+            profile::launch::diagnostics::diagnostic_scan,
+            profile::launch::diagnostics::compare_code,
             profile::launch::commands::launch_game,
             profile::launch::commands::get_launch_args,
             profile::launch::commands::open_game_dir,

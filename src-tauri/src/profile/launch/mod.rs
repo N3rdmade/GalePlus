@@ -31,6 +31,7 @@ mod mod_loader;
 pub mod platform;
 
 pub mod commands;
+pub mod diagnostics;
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", tag = "type", content = "content")]
