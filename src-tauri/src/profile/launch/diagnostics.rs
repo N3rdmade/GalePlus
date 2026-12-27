@@ -123,3 +123,44 @@ pub async fn compare_code(app: AppHandle, key: String) -> crate::util::cmd::Resu
     if data.delete_after_import { let _ = fs::remove_dir_all(data.path); }
     Ok(data.manifest)
 }
+
+// A restore creates a fresh working profile. Neither source nor current profile is overwritten.
+#[tauri::command]
+pub async fn diagnostic_copy(app: AppHandle, id: i64, source: i64, kind: String) -> crate::util::cmd::Result<i64> {
+    super::super::server::ensure_active_profile_unlocked(&app)?;
+    let mut manager = app.lock_manager();
+    let game = manager.active_game_mut();
+    eyre::ensure!(game.active_profile_id == id && !game.active_profile().missing,"Profile changed");
+    eyre::ensure!(matches!(kind.as_str(),"Snapshot"|"Test"|"Restored"|"Multiplayer"),"Unsupported copy type");
+    let old = game.profile(source)?;
+    eyre::ensure!(!old.missing && (source==id || (kind=="Restored" && old.name.starts_with("GP Snapshot "))), "Invalid source");
+    let name = format!("GP {kind} {}",chrono::Local::now().format("%Y-%m-%d %H-%M-%S-%3f"));
+    let result = game.duplicate_profile(name,source,app.db()).and_then(|p| {
+        p.save(&app,false)?;
+        Ok(p.id)
+    });
+    if result.is_err() || kind=="Snapshot" { game.active_profile_id=id; }
+    let copy = result?;
+    game.save(&app)?;
+    game.update_window_title(&app)?;
+    Ok(copy)
+}
+
+#[tauri::command]
+pub async fn diagnostic_trial(app: AppHandle, id: i64, disabled: Vec<uuid::Uuid>, original: Vec<uuid::Uuid>) -> crate::util::cmd::Result<()> {
+    super::super::server::ensure_active_profile_unlocked(&app)?;
+    let mut manager = app.lock_manager();
+    let p=manager.active_profile_mut();
+    eyre::ensure!(p.id==id && p.name.starts_with("GP Test ") && p.sync.is_none(),"Select the test copy");
+    let changes: Vec<_> = p.mods.iter().filter(|m|original.contains(&m.uuid()) &&
+        !m.full_name().starts_with("BepInEx-BepInExPack") && m.enabled==disabled.contains(&m.uuid()))
+        .map(|m|m.uuid()).collect();
+    for uuid in changes {
+        if let Err(e)=p.force_toggle_mod(uuid) {
+            p.save(&app,true)?;
+            return Err(e.into());
+        }
+    }
+    p.save(&app,true)?;
+    Ok(())
+}

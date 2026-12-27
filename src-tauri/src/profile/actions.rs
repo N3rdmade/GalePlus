@@ -409,6 +409,7 @@ impl ManagedGame {
         id: i64,
         db: &Db,
     ) -> Result<&mut Profile> {
+        let isolated = duplicate_name.starts_with("GP ");
         self.create_profile(duplicate_name, None, db)?;
 
         let old_profile = self.profile(id)?;
@@ -439,17 +440,21 @@ impl ManagedGame {
             &old_profile.path,
             &new_profile.path,
             Overwrite::No, // don't override the copied mutable files
-            UseLinks::Yes,
+            if isolated { UseLinks::No } else { UseLinks::Yes },
         )
         .context("failed to copy profile directory")?;
 
         let mods = old_profile.mods.clone();
         let ignored_updates = old_profile.ignored_version_updates.clone();
+        let ignored_packages = old_profile.ignored_package_updates.clone();
+        let excluded = old_profile.excluded_export_files.clone();
         let custom_args = old_profile.custom_args.clone();
 
         let new_profile = self.active_profile_mut();
         new_profile.mods = mods;
         new_profile.ignored_version_updates = ignored_updates;
+        new_profile.ignored_package_updates = ignored_packages;
+        new_profile.excluded_export_files = excluded;
         new_profile.custom_args = custom_args;
 
         Ok(new_profile)
