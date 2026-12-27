@@ -1,7 +1,7 @@
 {
-	"productName": "Gale",
+	"productName": "GalePlus",
 	"version": "1.24.0",
-	"identifier": "com.kesomannen.gale",
+	"identifier": "com.n3rdmade.galeplus",
 	"build": {
 		"beforeBuildCommand": "pnpm run build",
 		"beforeDevCommand": "pnpm run dev",
@@ -14,7 +14,7 @@
 		"copyright": "",
 		"targets": "all",
 		"externalBin": [],
-		"createUpdaterArtifacts": true,
+		"createUpdaterArtifacts": false,
 		"shortDescription": "A modern mod manager for Thunderstore",
 		"longDescription": "",
 		"icon": [
@@ -59,7 +59,7 @@
 		},
 		"deep-link": {
 			"desktop": {
-				"schemes": ["ror2mm", "gale"]
+				"schemes": ["galeplus"]
 			}
 		}
 	},
@@ -70,7 +70,7 @@
 				"fullscreen": false,
 				"transparent": false,
 				"resizable": true,
-				"title": "Gale",
+				"title": "GalePlus",
 				"width": 900,
 				"height": 700,
 				"minWidth": 800,

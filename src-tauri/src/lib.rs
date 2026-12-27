@@ -3,7 +3,6 @@ use std::env;
 use itertools::Itertools;
 use state::ManagerExt;
 use tauri::{App, AppHandle, RunEvent};
-use tauri_plugin_deep_link::DeepLinkExt;
 use tracing::{debug, error, info, warn};
 
 mod cli;
@@ -45,13 +44,6 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         return Err(err.into());
     }
 
-    if let Err(err) = app.deep_link().register("ror2mm") {
-        warn!("failed to register ror2mm deep link protocol: {:#}", err);
-    }
-
-    if let Err(err) = app.deep_link().register("gale") {
-        warn!("failed to register gale deep link protocol: {:#}", err);
-    }
 
     let args = env::args().collect_vec();
     if let Some(url) = args.get(1)

@@ -1,5 +1,5 @@
 import { isFlatpak } from '$lib/api';
-import { check, type Update } from '@tauri-apps/plugin-updater';
+import { type Update } from '@tauri-apps/plugin-updater';
 
 class UpdateState {
 	next: Update | null = $state(null);
@@ -9,7 +9,7 @@ class UpdateState {
 		if (this.isChecking) return;
 
 		this.isChecking = true;
-		this.next = await check();
+		this.next = null; // Beta builds are distributed separately from Gale.
 		this.isChecking = false;
 	};
 }
