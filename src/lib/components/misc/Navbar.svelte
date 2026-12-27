@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Icon from '@iconify/svelte';
+	import { emit } from '@tauri-apps/api/event';
 	import NavbarLink from './NavbarLink.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import games from '$lib/state/game.svelte';
@@ -43,6 +45,12 @@
 	{#each links as link (link.to)}
 		<NavbarLink {...link} />
 	{/each}
+
+	{#if games.active?.slug === 'peak' || games.active?.slug === 'lethal-company'}
+		<button class="text-accent-500 flex justify-center rounded-lg py-2 hover:bg-primary-500/15" title="Diagnostics" aria-label="Diagnostics" onclick={() => emit('gp-diagnostics')}>
+			<Icon icon="mdi:heart-pulse" width="24" />
+		</button>
+	{/if}
 
 	<!-- An inverted rounded corner to the right of the navbar to make the main content area look like it's "cut out" of the navbar and toolbar -->
 	<div class="corner-notch absolute top-0 right-0 z-10 translate-x-full"></div>

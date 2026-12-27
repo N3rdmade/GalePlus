@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Diagnostics from '$lib/diagnostics/Diagnostics.svelte';
+	let diagnostics: Diagnostics;
 	import Dialog from '$lib/components/ui/Dialog.svelte';
 	import LaunchOptionsDialog from '$lib/components/dialogs/LaunchOptionsDialog.svelte';
 
@@ -101,6 +103,11 @@
 	}
 
 	async function doLaunch(args?: string) {
+		if (mode.current === 'modded') return diagnostics.preflight(args);
+		return startGame(args);
+	}
+
+	async function startGame(args?: string) {
 		launchDialogOpen = true;
 		try {
 			await api.profile.launch.launchGame(mode.current === 'vanilla', args);
@@ -119,6 +126,7 @@
 		}
 	});
 </script>
+<Diagnostics bind:this={diagnostics} proceed={startGame} />
 
 <div
 	class="text-accent-500 *:hover:text-accent-400 group dark:*:group-hover:bg-primary-800 *:group-hover:bg-primary-200 flex shrink-0 gap-0.5 overflow-hidden rounded-lg font-semibold *:py-2"
